@@ -16,6 +16,12 @@ export function smokeOn() {
     return Boolean(currentPalette().smoke) && St.Settings.get().enable_animations;
 }
 
+// iOS (liquid themes): the same out-of-a-blur arrival, but a view comes as one piece with the
+// glass, not row by row, and the springs are iOS's (a single clear bounce on the island).
+export function iosOn() {
+    return Boolean(currentPalette().liquid) && St.Settings.get().enable_animations;
+}
+
 // Blurs the actor's own pixels (its content, not what is behind it) by radius px, 0 removes it.
 function setBlur(actor, radius) {
     let effect = actor.get_effect(EFFECT);

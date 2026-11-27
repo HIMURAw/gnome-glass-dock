@@ -25,7 +25,7 @@ const THEMES = {
     fume: {hue: 28, sat: 0.95, lum: 0.9, round: true, smoke: true, blur: 1.9, brightness: 0.75},
     // iOS 27: Liquid Glass (glass.js LiquidMask: lensing at the rim, specular edge, clear glass with
     // a dimming layer), iOS system blue. Builds on cam: themes/cam.css first, then themes/ios.css.
-    ios: {hue: 211, sat: 1.0, lum: 1.0, round: true, liquid: true, base: 'cam', blur: 0.75, clear_blur: 0.28, brightness: 1.0},
+    ios: {hue: 211, sat: 1.0, lum: 1.0, round: true, liquid: true, smoke: true, base: 'cam', blur: 0.75, clear_blur: 0.28, brightness: 1.0},
 };
 
 let cached = null;
@@ -40,9 +40,12 @@ export function currentPalette() {
 function readPalette() {
     try {
         const [, bytes] = GLib.file_get_contents(GLib.build_filenamev([DIR, 'current.json']));
-        const name = JSON.parse(new TextDecoder().decode(bytes)).name;
+        const json = JSON.parse(new TextDecoder().decode(bytes));
+        const name = json.name;
+        // tint: iOS 27's "more clear <-> more tinted" (0..1), for liquid themes; 0.5 by default.
+        const tint = Number.isFinite(json.tint) ? Math.min(1, Math.max(0, json.tint)) : 0.5;
         if (THEMES[name])
-            return {name, ...THEMES[name]};
+            return {name, ...THEMES[name], tint};
     } catch {
         // No theme chosen yet (or a broken file): the original violet.
     }
