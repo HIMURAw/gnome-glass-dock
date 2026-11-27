@@ -1,0 +1,26 @@
+/* iOS 27 (Liquid Glass): on top of cam.css. The lens (glass.js LiquidLens) does the rim light,
+   the bending and the dimming; the dock is a rounded glass slab like the iPad dock, no
+   magnification (dock.js), a small dot under running apps. */
+.gdock-glass-tint {
+  background-gradient-direction: vertical;
+  background-gradient-start: rgba(255, 255, 255, 0.06);
+  background-gradient-end: rgba(255, 255, 255, 0.03);
+  box-shadow: none;
+}
+
+.gdock-glass {
+  -glass-frame-color: rgba(255, 255, 255, 0.07);
+  -glass-radius: 30px;
+}
+
+.gdock-dot {
+  width: 4px;
+  height: 4px;
+  border-radius: 99px;
+  background-color: rgba(255, 255, 255, 0.55);
+}
+
+.gdock-dot-focused {
+  width: 4px;
+  background-color: #ffffff;
+}

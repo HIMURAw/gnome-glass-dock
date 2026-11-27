@@ -8,6 +8,7 @@ import * as DND from 'resource:///org/gnome/shell/ui/dnd.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
 import {Glass} from './glass.js';
+import {currentPalette} from './theme.js';
 import {AppIcon, DockIcon, Separator, ShowAppsIcon, TrashIcon} from './icons.js';
 
 // wl-copy on GNOME opens a 1x1 window for a moment to reach the clipboard; every copy
@@ -322,7 +323,8 @@ export class Dock {
     }
 
     _targetScales() {
-        const magnify = this.magnification > 1 && this._hoverX !== null &&
+        // iOS's dock does not magnify (liquid themes).
+        const magnify = this.magnification > 1 && !currentPalette().liquid && this._hoverX !== null &&
             !this._menuOpen && !this._dragging;
         if (!magnify)
             return this._items.map(() => 1);
