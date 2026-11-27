@@ -16,7 +16,9 @@ import {AppIcon, DockIcon, Separator, ShowAppsIcon, TrashIcon} from './icons.js'
 function isClipboardHelper(app) {
     const windows = app.get_windows();
     return windows.length > 0 && windows.every(w =>
-        w.get_wm_class?.() === 'io.github.bugaevc.wl-clipboard' || w.get_title?.() === 'wl-clipboard');
+        w.get_wm_class?.() === 'io.github.bugaevc.wl-clipboard' || w.get_title?.() === 'wl-clipboard' ||
+        // The Dynamic Island's file shelf window (bin/ada-raf): part of the island, not an app.
+        w.get_gtk_application_id?.() === 'io.github.himuraw.AdaRaf' || w.get_title?.() === 'ada-raf');
 }
 
 // How fast sizes follow their targets: the time constant of an exponential
