@@ -187,6 +187,12 @@ export class Dock {
         }
     }
 
+    // The icon actor showing an app, or null (windows.js: where a window opens from / closes to).
+    iconFor(appId) {
+        const item = this._keyed.get(appId);
+        return item?.actor?.mapped ? item.actor : null;
+    }
+
     get hovered() {
         return this.row.hover || this.glass.hover;
     }

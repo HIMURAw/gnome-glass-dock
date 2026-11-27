@@ -224,6 +224,7 @@ export class AppIcon extends DockIcon {
     }
 
     _clicked(button) {
+        this.dock.onLaunch?.(this.app.get_id(), this.actor);
         if (button === Clutter.BUTTON_SECONDARY) {
             this._openMenu();
             return;

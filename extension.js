@@ -10,6 +10,7 @@ import {getPointerWatcher} from 'resource:///org/gnome/shell/ui/pointerWatcher.j
 import {Dock} from './dock.js';
 import {setBlurEnabled, snapshotExclude} from './glass.js';
 import {LauncherEntries} from './launcher.js';
+import {WindowMotion} from './windows.js';
 import {GlassMenus} from './menus.js';
 import {spring, stopAllSprings, stopSpring} from './spring.js';
 import {clearSmoke, conceal, reveal, smokeOn} from './motion.js';
@@ -128,12 +129,20 @@ export default class GlassDockExtension extends Extension {
         this._connect(Main.layoutManager, 'monitors-changed', () => this._queueRebuild());
         this._connect(this._container, 'notify::translation-y', () => this._dock.glass.syncBackdrop());
 
+        // iOS theme: apps open out of their icon and close back into it (windows.js).
+        this._safely('window motion', () => {
+            this._windowMotion = new WindowMotion({iconFor: id => (id && this._dock?.iconFor(id)) || null});
+            this._dock.onLaunch = (id, actor) => this._windowMotion?.noteLaunch(id, actor);
+        });
         this._safely('overview', () => this._setupOverview());
         this._safely('auto-hide', () => this._setupAutoHide());
         this._safely('desktop icons', () => this._setupDesktopIcons());
     }
 
     _teardown() {
+        // Before the springs stop: a window mid-effect must still be handed back to Mutter.
+        this._windowMotion?.destroy();
+        this._windowMotion = null;
         stopAllSprings();
         for (const id of this._timeouts ?? [])
             GLib.source_remove(id);
