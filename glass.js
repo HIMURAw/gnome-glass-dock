@@ -286,6 +286,11 @@ void main(void) {
         return;
     }
     float depth = -d;                       // px inside the edge
+    // The rim layer draws only its band; inside it the frosted glass below shows.
+    if (rim_only > 0.5 && depth >= bezel) {
+        cogl_color_out = vec4(0.0);
+        return;
+    }
     vec3 color = texture2D(tex, uv).rgb;
 
     if (lens > 0.0 && depth < bezel && depth > -1.0) {
@@ -844,6 +849,19 @@ class Glass extends St.Widget {
                 const ch = a.get_height();
                 child.allocate(new Clutter.ActorBox({x1: a.x1, y1: content.y1, x2: a.x2, y2: content.y1 + ch}));
             }
+        }
+        // The rim layer only ever grows (centred on the box, the glass clips it): its textures
+        // are allocated once instead of on every resize of a morph, each one a 25-45 ms frame
+        // at the start and end of opening and closing (2026-12-02). Whole pixels: its centre may
+        // sit half a pixel off the box's, unseen in the rim band.
+        if (this._rim) {
+            const [cw, ch] = this._rimCap = [
+                Math.max(this._rimCap?.[0] ?? 0, Math.ceil(w)),
+                Math.max(this._rimCap?.[1] ?? 0, Math.ceil(h)),
+            ];
+            const ox = Math.floor((cw - w) / 2);
+            const oy = Math.floor((ch - h) / 2);
+            this._rim.allocate(new Clutter.ActorBox({x1: -ox, y1: -oy, x2: cw - ox, y2: ch - oy}));
         }
         // Offscreen effects cannot render an empty texture.
         this._mask.enabled = w >= 1 && h >= 1;
