@@ -44,6 +44,9 @@ export default class GlassDockExtension extends Extension {
             GLib.source_remove(this._rebuildId);
         this._rebuildId = 0;
         this._settings.disconnect(this._settingsId);
+        if (this._waitMonitorId)
+            Main.layoutManager.disconnect(this._waitMonitorId);
+        this._waitMonitorId = 0;
         this._teardown();
         this._settings = null;
     }
@@ -60,6 +63,18 @@ export default class GlassDockExtension extends Extension {
     }
 
     _start() {
+        // A session can start with no monitor yet (a headless or remote start, the devkit
+        // window): build once one is there, instead of failing and never trying again.
+        if (!this._monitor()) {
+            this._waitMonitorId ??= Main.layoutManager.connect('monitors-changed', () => {
+                if (!this._monitor())
+                    return;
+                Main.layoutManager.disconnect(this._waitMonitorId);
+                this._waitMonitorId = 0;
+                this._start();
+            });
+            return;
+        }
         try {
             this._build();
         } catch (e) {
