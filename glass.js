@@ -6,6 +6,7 @@ import Shell from 'gi://Shell';
 import St from 'gi://St';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import {getPointerWatcher} from 'resource:///org/gnome/shell/ui/pointerWatcher.js';
 
 import {currentPalette} from './theme.js';
 
@@ -52,6 +53,7 @@ uniform float attach;
 uniform float flare;
 uniform float along;
 uniform float drop_room;
+uniform float bulge;      // px the body's free edge swells (+) or lags (-) at its middle (jelly)
 uniform float flip;       // 1: the drop rises from the bottom edge (the dock) instead
 uniform float box_h;
 
@@ -77,6 +79,9 @@ float shape(vec2 p, vec2 half_size, float r) {
     float rr = min(r, min(bx, h));
     float a = sdf(vec2(x, y - (h - 400.0) * 0.5), vec2(bx, (h + 400.0) * 0.5), rr);
     a = a > 0.0 ? a / along : a;
+    // Jelly: the middle of the free edge runs ahead of or behind the rest while it moves.
+    float bw = clamp(x / max(bx, 1.0), 0.0, 1.0);
+    a -= bulge * (1.0 - bw * bw) * smoothstep(0.0, 1.0, y / max(h, 1.0));
     float b = y + 0.5;
     float sm = -flare * log(exp(-a / flare) + exp(-b / flare));
     return max(sm, 0.5 - y);
@@ -122,6 +127,7 @@ class RoundedMask extends Clutter.ShaderEffect {
         this.set_uniform_value('drop_room', asFloat(0));
         this.set_uniform_value('box_h', asFloat(0));
         this.set_uniform_value('flip', asFloat(0));
+        this.set_uniform_value('bulge', asFloat(0));
         this._flare = 0;
         this._along = 1;
     }
@@ -218,11 +224,16 @@ uniform float attach;     // 1: hangs from the top edge (see shape())
 uniform float flare;      // the drop's smooth-union k (px)
 uniform float along;      // how far the fillet runs along the edge (1 = round)
 uniform float drop_room;  // px the actor is wider than the body on each side
+uniform float bulge;      // px the body's free edge swells (+) or lags (-) at its middle (jelly)
 uniform float flip;       // 1: the drop rises from the bottom edge (the dock) instead
 uniform float box_h;      // the actor's height: a morphing shape may be smaller than its actor
 uniform float glow;       // 0..1: the rim lights up in glow_r/g/b (charging, low battery, shutter)
 uniform float edge_blur;  // 0..1: the curved rim frosts over (the island under the pointer)
 uniform float sheen;      // 0..1: iOS-style reflections on the rim (glints, inner light, lower band)
+uniform float press;      // 0..1: light spreading from where the glass was pressed
+uniform float press_x;    // that point, px from the actor's centre
+uniform float press_y;
+uniform float press_r;    // how far it has spread (px)
 uniform float glow_r;
 uniform float glow_g;
 uniform float glow_b;
@@ -249,6 +260,9 @@ float shape(vec2 p, vec2 half_size, float r) {
     float rr = min(r, min(bx, h));
     float a = sdf(vec2(x, y - (h - 400.0) * 0.5), vec2(bx, (h + 400.0) * 0.5), rr);
     a = a > 0.0 ? a / along : a;
+    // Jelly: the middle of the free edge runs ahead of or behind the rest while it moves.
+    float bw = clamp(x / max(bx, 1.0), 0.0, 1.0);
+    a -= bulge * (1.0 - bw * bw) * smoothstep(0.0, 1.0, y / max(h, 1.0));
     float b = y + 0.5;
     float sm = -flare * log(exp(-a / flare) + exp(-b / flare));
     return max(sm, 0.5 - y);
@@ -328,6 +342,17 @@ void main(void) {
             color += vec3(sheen * lens * (edge * (0.18 + 0.75 * glint) + inner * 0.10 + lower * 0.22));
         }
         color += vec3(glow_r, glow_g, glow_b) * glow * (line * 1.6 + u * u * 0.5);
+        // The press light reaches the rim too, brightest on the edge nearest to it.
+        if (press > 0.0) {
+            vec2 to = p - vec2(press_x, press_y);
+            float near = exp(-dot(to, to) / max(press_r * press_r * 2.5, 1.0));
+            color += vec3(press * near * line * 0.9);
+        }
+    }
+    // Press light (iOS: the glass lights up from under the finger and the light spreads out).
+    if (press > 0.0 && lens > 0.0) {
+        vec2 to = p - vec2(press_x, press_y);
+        color += vec3(press * 0.16 * exp(-dot(to, to) / max(press_r * press_r, 1.0)));
     }
 
     // Vibrancy: more saturation around the luma, like the glass gathers colour.
@@ -366,7 +391,7 @@ class LiquidLens extends Clutter.ShaderEffect {
         // Tuned on a test scene beside Apple's Siri panel (2026-11-27, variant B).
         this.depth = 2.0; // thickness per px of bezel
         this.bezelMax = 40;
-        this.set({lens: 1, sheen: 0, flip: 0, box_h: 0, adaptive: 1, drop_room: 0, edge_blur: 0, glow: 0, glow_r: 1, glow_g: 1, glow_b: 1, attach: 0, flare: 0, along: 1, frost: 0.15, curve: 1.0, dispersion: 0.04, saturation: 1.35, dim_top: 0.32, dim_bottom: 0.08,
+        this.set({lens: 1, sheen: 0, flip: 0, bulge: 0, press: 0, press_x: 0, press_y: 0, press_r: 1, box_h: 0, adaptive: 1, drop_room: 0, edge_blur: 0, glow: 0, glow_r: 1, glow_g: 1, glow_b: 1, attach: 0, flare: 0, along: 1, frost: 0.15, curve: 1.0, dispersion: 0.04, saturation: 1.35, dim_top: 0.32, dim_bottom: 0.08,
             rim: 0.7, light_x: LIGHT[0], light_y: LIGHT[1]});
     }
 
@@ -721,6 +746,13 @@ class Glass extends St.Widget {
         this._mask.setFrame([0, 0, 0, 0], 0);
         this._round = null;
         this._cssRadius = -1;
+        this.connect('destroy', () => {
+            this._jellyTimeline?.stop();
+            this._jellyDone = null;
+            this._pressTimeline?.stop();
+            this._lightWatch?.remove();
+            this._lightWatch = null;
+        });
     }
 
     // The drop's fillet length now (the island stretches its wings under the pointer) and how
@@ -802,6 +834,142 @@ class Glass extends St.Widget {
     set shapeHeight(v) {
         this._shapeH = v;
         this._applyShape();
+        this._feedJelly(v);
+    }
+
+    // ---------- Live glass (ios): jelly, press light, the light following the pointer ----------
+
+    // The body's height moves (a morph or a pull): its speed drives a soft spring for how far
+    // the middle of the free edge lags behind (it bulges out once the motion stops, wobbles
+    // once or twice and settles), and makes the rim's sheen flare a little. Runs only while
+    // something moves.
+    _feedJelly(h) {
+        if (!this._drop || !isLiquid() || !St.Settings.get().enable_animations)
+            return;
+        const now = GLib.get_monotonic_time() / 1e6;
+        if (h === null || h === undefined) {
+            this._jellyLast = null;
+            return;
+        }
+        if (this._jellyLast) {
+            const dt = now - this._jellyLast.t;
+            if (dt > 0.001)
+                this._jellySpeed = (h - this._jellyLast.h) / dt;
+        }
+        this._jellyLast = {t: now, h};
+        this._jellyFeedAt = now;
+        this._runJelly();
+    }
+
+    _runJelly() {
+        if (this._jellyTimeline)
+            return;
+        this._jelly ??= {x: 0, v: 0};
+        let last = GLib.get_monotonic_time() / 1e6;
+        const scale = (this._drop?.k ?? 17) / 17;
+        const tl = new Clutter.Timeline({actor: this, duration: 1000, repeat_count: -1});
+        tl.connect('new-frame', () => {
+            const now = GLib.get_monotonic_time() / 1e6;
+            const dt = Math.min(0.033, now - last);
+            last = now;
+            // No new height for a moment: the shape stopped.
+            const speed = now - (this._jellyFeedAt ?? 0) > 0.05 ? 0 : this._jellySpeed ?? 0;
+            const target = Math.max(-12, Math.min(12, -speed * 0.012)) * scale;
+            const w = 2 * Math.PI * 3.2, zeta = 0.32;
+            const j = this._jelly;
+            j.v += (w * w * (target - j.x) - 2 * zeta * w * j.v) * dt;
+            j.x += j.v * dt;
+            const flare = Math.min(1, Math.abs(speed) / 1800);
+            this._mask.set_uniform_value('bulge', asFloat(j.x));
+            this.backdrop.lens?.set({bulge: j.x, sheen: (this._sheen ?? 0) * (1 + 0.9 * flare)});
+            if (!speed && Math.abs(j.x) < 0.05 && Math.abs(j.v) < 0.5) {
+                j.x = j.v = 0;
+                this._mask.set_uniform_value('bulge', asFloat(0));
+                this.backdrop.lens?.set({bulge: 0, sheen: this._sheen ?? 0});
+                tl.stop();
+                this._jellyTimeline = null;
+                const done = this._jellyDone;
+                this._jellyDone = null;
+                done?.();
+            }
+        });
+        this._jellyTimeline = tl;
+        tl.start();
+    }
+
+    // Calls cb once the jelly has settled (at once if it is still): a morph keeps its big box
+    // until then, so the wobble is not cut off.
+    afterJelly(cb) {
+        if (!this._jellyTimeline) {
+            cb();
+            return;
+        }
+        const prev = this._jellyDone;
+        this._jellyDone = () => {
+            prev?.();
+            cb();
+        };
+    }
+
+    // Light spreading from a point (stage coordinates) and fading, as under a finger on iOS.
+    pressAt(stageX, stageY) {
+        const lens = this.backdrop.lens;
+        if (!lens || !isLiquid() || !St.Settings.get().enable_animations)
+            return;
+        const [ok, lx, ly] = this.transform_stage_point(stageX, stageY);
+        if (!ok)
+            return;
+        const [w, h] = this._boxSize ?? [this.width, this.height];
+        lens.set({press_x: lx - w / 2, press_y: ly - h / 2});
+        this._pressTimeline?.stop();
+        const tl = new Clutter.Timeline({actor: this, duration: 650});
+        tl.connect('new-frame', () => {
+            const t = tl.get_progress();
+            lens.set({press: Math.pow(1 - t, 1.6), press_r: 24 + 150 * (1 - Math.pow(1 - t, 2))});
+        });
+        tl.connect('stopped', () => lens.set({press: 0}));
+        this._pressTimeline = tl;
+        tl.start();
+    }
+
+    // The rim's highlight comes from the pointer's side (on a phone it follows the tilt; a
+    // laptop has no gyroscope). Near the glass the light turns towards the pointer; far away it
+    // goes back to the top left. The pointer watcher only runs while the pointer moves.
+    followLight(on) {
+        if (!on) {
+            this._lightWatch?.remove();
+            this._lightWatch = null;
+            this.backdrop.lens?.set({light_x: LIGHT[0], light_y: LIGHT[1]});
+            return;
+        }
+        if (this._lightWatch)
+            return;
+        this._light = [...LIGHT];
+        this._lightWatch = getPointerWatcher().addWatch(33, (px, py) => this._aimLight(px, py));
+    }
+
+    _aimLight(px, py) {
+        const lens = this.backdrop.lens;
+        if (!lens || !this.mapped || !isLiquid())
+            return;
+        const [x, y] = this.get_transformed_position();
+        const [w, h] = this.get_transformed_size();
+        const cx = x + w / 2;
+        const cy = this._drop?.bottom ? y + h - this.shapeHeight / 2 : y + this.shapeHeight / 2;
+        const dx = px - cx, dy = py - cy;
+        const dist = Math.hypot(dx, dy) || 1;
+        // How much the pointer pulls the light: fully within ~half a screen of the glass.
+        const pull = Math.max(0, Math.min(1, 1.4 - dist / 700));
+        let lx = LIGHT[0] * (1 - pull) + (dx / dist) * pull;
+        let ly = LIGHT[1] * (1 - pull) + (dy / dist) * pull;
+        const n = Math.hypot(lx, ly) || 1;
+        lx /= n;
+        ly /= n;
+        // Only redraw for a visible change (about 3 degrees).
+        if (Math.abs(lx - this._light[0]) + Math.abs(ly - this._light[1]) < 0.05)
+            return;
+        this._light = [lx, ly];
+        lens.set({light_x: lx, light_y: ly});
     }
 
     // Only the visible body takes the pointer (a drop's actor is much wider than its body, and

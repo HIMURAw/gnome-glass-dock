@@ -174,6 +174,20 @@ export class Dock {
             this._ids.push([actor, actor.connect('notify::hover', () => this._onHoverChanged())]);
         }
 
+        // ios: live glass as on the island: the rim's light follows the pointer, and a press
+        // lights the glass from under it.
+        if (this.drop) {
+            this.glass.followLight(true);
+            this._ids.push([global.stage, global.stage.connect('captured-event', (_s, event) => {
+                if (event.type() === Clutter.EventType.BUTTON_PRESS) {
+                    const source = global.stage.get_event_actor(event);
+                    if (source && this.actor.contains(source))
+                        this.glass.pressAt(...event.get_coords());
+                }
+                return Clutter.EVENT_PROPAGATE;
+            })]);
+        }
+
         this._timeline = new Clutter.Timeline({actor: this.actor, duration: 1000, repeat_count: -1});
         this._timeline.connect('new-frame', () => this._tick());
         // At shell shutdown the dock goes before this object is told; stop
