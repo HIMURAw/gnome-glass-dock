@@ -48,6 +48,39 @@ uniform float frame_g;
 uniform float frame_b;
 uniform float frame_a;
 uniform float rounded;
+uniform float attach;
+uniform float flare;
+uniform float along;
+uniform float drop_room;
+uniform float flip;       // 1: the drop rises from the bottom edge (the dock) instead
+uniform float box_h;
+
+float sdf(vec2 p, vec2 half_size, float r) {
+    vec2 q = abs(p) - half_size + r;
+    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+}
+
+// ios theme, attached glass: the shape hangs from the top edge of the screen like a drop (Umut's
+// approved web sketch, 2026-11-27). A rounded box hanging from the edge, joined to it by an
+// exponential smooth union, smooth everywhere with no kinks; beside the body the box's distance is
+// divided by along, which stretches the fillet sideways only. flare is the union's k (px); the
+// actor is 3.5 * k * along wider on each side than the body.
+float shape(vec2 p, vec2 half_size, float r) {
+    if (attach < 0.5)
+        return sdf(p, half_size, r);
+    p.y = flip > 0.5 ? -p.y : p.y;
+    float room = drop_room > 0.0 ? drop_room : 3.5 * flare * along;
+    float bx = half_size.x - room;
+    float h = half_size.y * 2.0;
+    float x = abs(p.x);
+    float y = p.y + (box_h > 0.0 ? box_h : h) * 0.5;
+    float rr = min(r, min(bx, h));
+    float a = sdf(vec2(x, y - (h - 400.0) * 0.5), vec2(bx, (h + 400.0) * 0.5), rr);
+    a = a > 0.0 ? a / along : a;
+    float b = y + 0.5;
+    float sm = -flare * log(exp(-a / flare) + exp(-b / flare));
+    return max(sm, 0.5 - y);
+}
 
 void main(void) {
     vec2 uv = cogl_tex_coord_in[0].xy;
@@ -63,10 +96,8 @@ void main(void) {
     float cut = (p.x + p.y - (half_size.x + half_size.y - radius)) * 0.70710678;
     float dist = max(box, cut);
     // Round themes: a rounded rectangle instead.
-    if (rounded > 0.5) {
-        vec2 q = d + radius;
-        dist = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - radius;
-    }
+    if (rounded > 0.5)
+        dist = shape(uv * tex_size - tex_size * 0.5, half_size, radius);
     float outer = clamp(0.5 - dist, 0.0, 1.0);
     // The frame is drawn here, along the same rounded edge as the cut, so it follows the
     // corners too (a CSS border is clipped away there by this very mask).
@@ -85,17 +116,40 @@ class RoundedMask extends Clutter.ShaderEffect {
         this.set_shader_source(MASK_SHADER);
         this._round = false;
         this.set_uniform_value('rounded', asFloat(0));
+        this.set_uniform_value('attach', asFloat(0));
+        this.set_uniform_value('flare', asFloat(0));
+        this.set_uniform_value('along', asFloat(1));
+        this.set_uniform_value('drop_room', asFloat(0));
+        this.set_uniform_value('box_h', asFloat(0));
+        this.set_uniform_value('flip', asFloat(0));
+        this._flare = 0;
+        this._along = 1;
     }
 
-    setGeometry(width, height, radius) {
-        if (width === this._w && height === this._h && radius === this._r)
+    // ios theme: hang from the top edge with `flare` px of fillet (0: a free shape).
+    setAttach(k, along = 1, room = 0) {
+        if (k === this._flare && along === this._along && room === this._room)
+            return;
+        this._flare = k;
+        this._along = along;
+        this._room = room;
+        this.set_uniform_value('attach', asFloat(k > 0 ? 1 : 0));
+        this.set_uniform_value('flare', asFloat(k));
+        this.set_uniform_value('along', asFloat(along));
+        this.set_uniform_value('drop_room', asFloat(room));
+    }
+
+    setGeometry(width, height, radius, boxH = height) {
+        if (width === this._w && height === this._h && radius === this._r && boxH === this._bh)
             return;
         this._w = width;
         this._h = height;
         this._r = radius;
+        this._bh = boxH;
         this.set_uniform_value('width', asFloat(width));
         this.set_uniform_value('height', asFloat(height));
         this.set_uniform_value('radius', asFloat(radius));
+        this.set_uniform_value('box_h', asFloat(boxH));
     }
 
     vfunc_paint_target(node, paintContext) {
@@ -154,15 +208,50 @@ uniform float dispersion; // fraction of the offset the red/blue channels differ
 uniform float saturation;
 uniform float dim_top;    // the dimming layer clear glass needs, top..bottom (0..1)
 uniform float dim_bottom;
+uniform float adaptive;   // 1: the dimming follows how bright the scene is; 0: fixed (a glass with its own tone)
 uniform float rim;        // specular rim strength
 uniform float light_x;    // light direction in the plane (unit vector)
 uniform float light_y;
 uniform float curve;      // how steeply the rim slopes (more = stronger bending)
 uniform float frost;      // 0..1 towards a dark grey frost (the tinted end of iOS's setting)
+uniform float attach;     // 1: hangs from the top edge (see shape())
+uniform float flare;      // the drop's smooth-union k (px)
+uniform float along;      // how far the fillet runs along the edge (1 = round)
+uniform float drop_room;  // px the actor is wider than the body on each side
+uniform float flip;       // 1: the drop rises from the bottom edge (the dock) instead
+uniform float box_h;      // the actor's height: a morphing shape may be smaller than its actor
+uniform float glow;       // 0..1: the rim lights up in glow_r/g/b (charging, low battery, shutter)
+uniform float edge_blur;  // 0..1: the curved rim frosts over (the island under the pointer)
+uniform float sheen;      // 0..1: iOS-style reflections on the rim (glints, inner light, lower band)
+uniform float glow_r;
+uniform float glow_g;
+uniform float glow_b;
 
 float sdf(vec2 p, vec2 half_size, float r) {
     vec2 q = abs(p) - half_size + r;
     return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+}
+
+// ios theme, attached glass: the shape hangs from the top edge of the screen like a drop (Umut's
+// approved web sketch, 2026-11-27). A rounded box hanging from the edge, joined to it by an
+// exponential smooth union, smooth everywhere with no kinks; beside the body the box's distance is
+// divided by along, which stretches the fillet sideways only. flare is the union's k (px); the
+// actor is 3.5 * k * along wider on each side than the body.
+float shape(vec2 p, vec2 half_size, float r) {
+    if (attach < 0.5)
+        return sdf(p, half_size, r);
+    p.y = flip > 0.5 ? -p.y : p.y;
+    float room = drop_room > 0.0 ? drop_room : 3.5 * flare * along;
+    float bx = half_size.x - room;
+    float h = half_size.y * 2.0;
+    float x = abs(p.x);
+    float y = p.y + (box_h > 0.0 ? box_h : h) * 0.5;
+    float rr = min(r, min(bx, h));
+    float a = sdf(vec2(x, y - (h - 400.0) * 0.5), vec2(bx, (h + 400.0) * 0.5), rr);
+    a = a > 0.0 ? a / along : a;
+    float b = y + 0.5;
+    float sm = -flare * log(exp(-a / flare) + exp(-b / flare));
+    return max(sm, 0.5 - y);
 }
 
 vec3 grab(vec2 p, vec2 tex_size) {
@@ -174,15 +263,21 @@ void main(void) {
     vec2 tex_size = vec2(tex_w, tex_h);
     vec2 half_size = vec2(width, height) * 0.5;
     vec2 p = uv * tex_size - tex_size * 0.5;
-    float d = sdf(p, half_size, radius);
+    float d = shape(p, half_size, radius);
+    // Outside the shape the mask cuts everything away: do no work there (while the island
+    // morphs its actor is much bigger than its shape).
+    if (d > 1.5) {
+        cogl_color_out = vec4(0.0);
+        return;
+    }
     float depth = -d;                       // px inside the edge
     vec3 color = texture2D(tex, uv).rgb;
 
     if (lens > 0.0 && depth < bezel && depth > -1.0) {
         // Outward normal of the outline (the SDF's gradient).
         vec2 e = vec2(0.5, 0.0);
-        vec2 n = normalize(vec2(sdf(p + e.xy, half_size, radius) - sdf(p - e.xy, half_size, radius),
-                                sdf(p + e.yx, half_size, radius) - sdf(p - e.yx, half_size, radius)) + 1e-6);
+        vec2 n = normalize(vec2(shape(p + e.xy, half_size, radius) - shape(p - e.xy, half_size, radius),
+                                shape(p + e.yx, half_size, radius) - shape(p - e.yx, half_size, radius)) + 1e-6);
         // Convex profile, t = 0 at the edge, 1 where the flat part starts; its slope tilts the
         // surface normal outward near the edge. A circle, y = sqrt(1 - (1-t)^2): a squircle
         // ((1 - (1-t)^4)^(1/4)) keeps all the bending in the last few px, a circle spreads it
@@ -197,6 +292,19 @@ void main(void) {
         vec3 bent = vec3(grab(p + offset * (1.0 + dispersion), tex_size).r,
                          grab(p + offset, tex_size).g,
                          grab(p + offset * (1.0 - dispersion), tex_size).b);
+        // Under the pointer the curved rim frosts over: a few more taps around the bent point,
+        // strongest at the very edge (only in the rim band, so the cost stays small).
+        if (edge_blur > 0.0) {
+            float r = 3.0 + 7.0 * edge_blur;
+            vec3 soft = bent;
+            soft += grab(p + offset + vec2(r, 0.0), tex_size);
+            soft += grab(p + offset - vec2(r, 0.0), tex_size);
+            soft += grab(p + offset + vec2(0.0, r), tex_size);
+            soft += grab(p + offset - vec2(0.0, r), tex_size);
+            soft += grab(p + offset + vec2(r, r) * 0.7, tex_size);
+            soft += grab(p + offset - vec2(r, r) * 0.7, tex_size);
+            bent = mix(bent, soft / 7.0, edge_blur * (0.35 + 0.65 * u));
+        }
         // Ease into the flat middle so there is no seam where the bezel ends.
         color = mix(bent, color, smoothstep(0.75, 1.0, t));
 
@@ -205,10 +313,21 @@ void main(void) {
         // plus a soft Fresnel glow over the curved band.
         vec2 light = vec2(light_x, light_y);
         float facing = max(dot(n, light), 0.0);
-        float back = max(dot(n, -light), 0.0) * 0.45;
+        float back = max(dot(n, -light), 0.0) * 0.7;
         float line = 1.0 - smoothstep(0.0, 1.6, depth);
         float fresnel = pow(u, 3.0) * 0.18;
         color += vec3(rim * lens * (line * (0.35 + facing * 0.9 + back) + fresnel * (0.4 + facing)));
+        // Sheen (iOS 27): a wider bright edge, sharp glints where the edge faces the light (top
+        // left) and its opposite (bottom right), a soft light along the inside of the rim, and
+        // the light gathered in the lower edge, so the glass reads even over a dark wallpaper.
+        if (sheen > 0.0) {
+            float edge = 1.0 - smoothstep(0.0, 3.2, depth);
+            float inner = exp(-max(depth, 0.0) / 7.0);
+            float glint = pow(facing, 5.0) + 0.6 * pow(max(dot(n, -light), 0.0), 5.0);
+            float lower = pow(max(flip > 0.5 ? -n.y : n.y, 0.0), 2.0) * exp(-max(depth, 0.0) / 5.0);
+            color += vec3(sheen * lens * (edge * (0.18 + 0.75 * glint) + inner * 0.10 + lower * 0.22));
+        }
+        color += vec3(glow_r, glow_g, glow_b) * glow * (line * 1.6 + u * u * 0.5);
     }
 
     // Vibrancy: more saturation around the luma, like the glass gathers colour.
@@ -218,13 +337,16 @@ void main(void) {
     // Apple's luma tracking it follows what is behind: five fixed texels give the scene's
     // brightness (same for every pixel, so it costs a few cached reads, no CPU and no
     // extra pass); bright scenes get more dimming, dark ones less.
-    float avg = 0.0;
-    avg += dot(texture2D(tex, vec2(0.5, 0.5)).rgb, vec3(0.2126, 0.7152, 0.0722));
-    avg += dot(texture2D(tex, vec2(0.25, 0.3)).rgb, vec3(0.2126, 0.7152, 0.0722));
-    avg += dot(texture2D(tex, vec2(0.75, 0.3)).rgb, vec3(0.2126, 0.7152, 0.0722));
-    avg += dot(texture2D(tex, vec2(0.25, 0.7)).rgb, vec3(0.2126, 0.7152, 0.0722));
-    avg += dot(texture2D(tex, vec2(0.75, 0.7)).rgb, vec3(0.2126, 0.7152, 0.0722));
-    float adapt = mix(0.55, 1.7, smoothstep(0.08, 0.7, avg / 5.0));
+    float adapt = 1.0;
+    if (adaptive > 0.5) {
+        float avg = 0.0;
+        avg += dot(texture2D(tex, vec2(0.5, 0.5)).rgb, vec3(0.2126, 0.7152, 0.0722));
+        avg += dot(texture2D(tex, vec2(0.25, 0.3)).rgb, vec3(0.2126, 0.7152, 0.0722));
+        avg += dot(texture2D(tex, vec2(0.75, 0.3)).rgb, vec3(0.2126, 0.7152, 0.0722));
+        avg += dot(texture2D(tex, vec2(0.25, 0.7)).rgb, vec3(0.2126, 0.7152, 0.0722));
+        avg += dot(texture2D(tex, vec2(0.75, 0.7)).rgb, vec3(0.2126, 0.7152, 0.0722));
+        adapt = mix(0.55, 1.7, smoothstep(0.08, 0.7, avg / 5.0));
+    }
     float dim = clamp(mix(dim_top, dim_bottom, clamp(uv.y, 0.0, 1.0)) * adapt, 0.0, 0.85);
     color *= 1.0 - dim;
     color = mix(color, vec3(0.11, 0.11, 0.13), frost);
@@ -244,7 +366,7 @@ class LiquidLens extends Clutter.ShaderEffect {
         // Tuned on a test scene beside Apple's Siri panel (2026-11-27, variant B).
         this.depth = 2.0; // thickness per px of bezel
         this.bezelMax = 40;
-        this.set({lens: 1, frost: 0.15, curve: 1.0, dispersion: 0.04, saturation: 1.35, dim_top: 0.32, dim_bottom: 0.08,
+        this.set({lens: 1, sheen: 0, flip: 0, box_h: 0, adaptive: 1, drop_room: 0, edge_blur: 0, glow: 0, glow_r: 1, glow_g: 1, glow_b: 1, attach: 0, flare: 0, along: 1, frost: 0.15, curve: 1.0, dispersion: 0.04, saturation: 1.35, dim_top: 0.32, dim_bottom: 0.08,
             rim: 0.7, light_x: LIGHT[0], light_y: LIGHT[1]});
     }
 
@@ -260,10 +382,10 @@ class LiquidLens extends Clutter.ShaderEffect {
 
     // A bigger glass is a thicker one: wider curved rim, longer path, more bending
     // (Apple: "more pronounced lensing" as glass grows).
-    setGeometry(width, height, radius) {
+    setGeometry(width, height, radius, boxH = height) {
         const side = Math.min(width, height);
         const bezel = Math.max(6, Math.min(this.bezelMax, side * 0.3, radius > 0 ? radius * 1.2 : side));
-        this.set({width, height, radius, bezel, thickness: bezel * this.depth});
+        this.set({width, height, radius, bezel, thickness: bezel * this.depth, box_h: boxH});
     }
 
     vfunc_paint_target(node, paintContext) {
@@ -276,6 +398,11 @@ class LiquidLens extends Clutter.ShaderEffect {
 });
 
 const isLiquid = () => Boolean(currentPalette().liquid);
+
+// How much wider than its body a drop's actor is on each side (where the fillet runs out).
+export function dropRoom({k, along, alongMax}) {
+    return Math.ceil(3.5 * k * (alongMax ?? along));
+}
 
 // The frame colour comes from the stylesheet, so states (hover, editing, playing) can change it:
 //   -glass-frame-color: rgba(...);  -glass-frame-width: 1px;
@@ -411,10 +538,26 @@ function syncSnapshots() {
                 stopSnapshots();
                 return GLib.SOURCE_REMOVE;
             }
-            takeSnapshot();
+            // Not while a glass is morphing: painting the whole stage to a texture in the middle
+            // of an animation drops frames, and what is behind does not change because of it.
+            if (!snapshot.held)
+                takeSnapshot();
             return GLib.SOURCE_CONTINUE;
         });
     }
+}
+
+// Holds the background snapshots while an animation runs (counted; release with the returned
+// function, once). Umut, 2026-12-02: "animasyonlar kasıyor".
+export function holdSnapshots() {
+    snapshot.held = (snapshot.held ?? 0) + 1;
+    let released = false;
+    return () => {
+        if (released)
+            return;
+        released = true;
+        snapshot.held = Math.max(0, snapshot.held - 1);
+    };
 }
 
 // A blurred picture of whatever sits behind the glass on screen, from the shared
@@ -472,11 +615,21 @@ class Backdrop extends St.Widget {
         this._blurMax = round ? Math.round(BLUR_RADIUS * blur) : BLUR_RADIUS;
         const dim = 0.7 + 0.6 * tint;
         this._lens?.set({
-            dim_top: (this._clear ? 0.32 : 0.14) * dim,
-            dim_bottom: (this._clear ? 0.08 : 0.04) * dim,
-            frost: 0.3 * tint,
+            dim_top: this._toneDim ?? (this._clear ? 0.32 : 0.14) * dim,
+            dim_bottom: this._toneDim ?? (this._clear ? 0.08 : 0.04) * dim,
+            frost: this._toneFrost ?? 0.3 * tint,
+            adaptive: this._toneDim === null || this._toneDim === undefined ? 1 : 0,
         });
         this.queue_relayout();
+    }
+
+    // A fixed darkness for this glass (null: the theme's), see Glass._syncTheme.
+    setTone(dim, frost) {
+        if (dim === this._toneDim && frost === this._toneFrost)
+            return;
+        this._toneDim = dim;
+        this._toneFrost = frost;
+        this.setRound(isRound());
     }
 
     setClear(clear) {
@@ -507,9 +660,9 @@ class Backdrop extends St.Widget {
     }
 
     // The glass's outline, for the lens: logical size and corner radius.
-    setShape(width, height, radius) {
-        this._shape = [width, height, radius];
-        this._lens?.setGeometry(width, height, radius);
+    setShape(width, height, radius, boxH = height) {
+        this._shape = [width, height, radius, boxH];
+        this._lens?.setGeometry(width, height, radius, boxH);
     }
 
     get lens() {
@@ -547,13 +700,16 @@ class Backdrop extends St.Widget {
 // and everything, content included, is clipped to the rounded shape.
 export const Glass = GObject.registerClass(
 class Glass extends St.Widget {
-    _init({radius, ...params}) {
+    // drop: {k, along} hangs the glass from the top edge of the screen (ios theme, glass.js
+    // shape()); the caller makes the actor dropRoom(drop) wider on each side than its body.
+    _init({radius, drop = null, ...params}) {
         super._init({
             ...params,
             clip_to_allocation: true,
             layout_manager: new Clutter.BinLayout(),
         });
         this._radius = radius;
+        this._drop = drop;
         this.backdrop = new Backdrop();
         this.add_child(this.backdrop);
         this._mask = new RoundedMask();
@@ -567,17 +723,104 @@ class Glass extends St.Widget {
         this._cssRadius = -1;
     }
 
+    // The drop's fillet length now (the island stretches its wings under the pointer) and how
+    // much its rim is frosted; changes only uniforms, no relayout.
+    setDropShape(along, edgeBlur) {
+        const d = this._drop;
+        if (!d)
+            return;
+        this._along = along;
+        if (this._round && isLiquid()) {
+            this._mask.setAttach(d.k, along, dropRoom(d));
+            this.backdrop.lens?.set({along, edge_blur: edgeBlur});
+        }
+    }
+
+    // A drop's actor is wider than its body by the fillet's room on each side.
+    _dropRoom() {
+        return this._drop && isRound() && isLiquid() ? dropRoom(this._drop) : 0;
+    }
+
+    vfunc_get_preferred_width(forHeight) {
+        const [min, nat] = super.vfunc_get_preferred_width(forHeight);
+        const f = 2 * this._dropRoom();
+        return [min + f, nat + f];
+    }
+
     vfunc_allocate(box) {
         super.vfunc_allocate(box);
         const w = box.get_width();
         const h = box.get_height();
         // Offscreen effects cannot render an empty texture.
         this._mask.enabled = w >= 1 && h >= 1;
+        this._boxSize = [w, h];
+        this._applyShape();
+    }
+
+    // The shape drawn inside the actor. Normally the actor's own box; while a drop morphs
+    // (shapeWidth/shapeHeight set, ios) the actor keeps its size and only these numbers change,
+    // so no texture is reallocated and nothing is blurred again per frame (Apple's way: the
+    // shape is a distance field, a morph is uniforms).
+    _applyShape() {
+        const [bw, bh] = this._boxSize ?? [0, 0];
+        if (!bw || !bh)
+            return;
+        const d = this._round && this._drop && isLiquid() ? this._drop : null;
+        const f = d ? dropRoom(d) : 0;
+        const w = d && this._shapeW !== null && this._shapeW !== undefined ? this._shapeW + 2 * f : bw;
+        const h = d && this._shapeH !== null && this._shapeH !== undefined ? this._shapeH : bh;
+        // A drop is open at the top: its bottom corners may be as round as it is tall.
         const r = this._round
-            ? Math.min(this._cssRadius >= 0 ? this._cssRadius : this._radius, w / 2, h / 2)
+            ? Math.min(this._cssRadius >= 0 ? this._cssRadius : this._radius, w / 2 - f, f ? h : h / 2)
             : Math.min(CHAMFER, this._radius, w / 2, h / 2);
-        this._mask.setGeometry(w, h, r);
-        this.backdrop.setShape(w, h, r);
+        const along = d ? this._along ?? d.along : 1;
+        this._mask.setAttach(d ? d.k : 0, along, f);
+        // drop.bottom: the drop rises from the bottom edge of the screen (the dock).
+        const flip = d?.bottom ? 1 : 0;
+        this._mask.set_uniform_value('flip', asFloat(flip));
+        this.backdrop.lens?.set({attach: d ? 1 : 0, flare: d ? d.k : 0, along, drop_room: f, flip, sheen: this._sheen ?? 0});
+        this._mask.setGeometry(w, h, r, bh);
+        this.backdrop.setShape(w, h, r, bh);
+    }
+
+    // The drop's body size while it morphs (null: follow the actor). Setting them only changes
+    // uniforms; the parent is asked to lay out again so the icons on the wings follow the body.
+    get shapeWidth() {
+        return this._shapeW ?? (this._boxSize ? this._boxSize[0] - 2 * this._dropRoom() : this.width - 2 * this._dropRoom());
+    }
+
+    set shapeWidth(v) {
+        this._shapeW = v;
+        this._applyShape();
+        this.get_parent()?.queue_relayout();
+    }
+
+    get shapeHeight() {
+        return this._shapeH ?? (this._boxSize ? this._boxSize[1] : this.height);
+    }
+
+    set shapeHeight(v) {
+        this._shapeH = v;
+        this._applyShape();
+    }
+
+    // Only the visible body takes the pointer (a drop's actor is much wider than its body, and
+    // the island felt hard to leave).
+    vfunc_pick(context) {
+        const f = this._dropRoom();
+        if (!f || !this.reactive || !this.visible)
+            return super.vfunc_pick(context);
+        const [w, h] = this._boxSize ?? [this.width, this.height];
+        const bw = this.shapeWidth;
+        const bh = this.shapeHeight;
+        const x1 = (w - bw) / 2;
+        const y1 = this._drop?.bottom ? Math.max(0, h - bh) : 0;
+        context.log_pick(new Clutter.ActorBox({x1, y1, x2: x1 + bw, y2: y1 + Math.min(bh, h)}), this);
+        // Faded-out views take no clicks.
+        for (const child of this.get_children()) {
+            if (child.visible && child.opacity > 0)
+                child.pick(context);
+        }
     }
 
     // Round themes may set the radius from the stylesheet (-glass-radius: 999px for a pill);
@@ -589,6 +832,15 @@ class Glass extends St.Widget {
         const theme = `${currentPalette().name}:${currentPalette().tint}`;
         const [hasClear, clear] = this.get_theme_node().lookup_double('-liquid-clear', false);
         this.backdrop.setClear?.(hasClear && clear > 0.5);
+        // A glass may ask for its own darkness: -liquid-dim (0..1, how much of what is behind is
+        // darkened) and -liquid-frost (0..1 towards a dark grey), like the island in Umut's sketch.
+        const node = this.get_theme_node();
+        const [hasDim, dim] = node.lookup_double('-liquid-dim', false);
+        const [hasFrost, frost] = node.lookup_double('-liquid-frost', false);
+        this.backdrop.setTone?.(hasDim ? dim : null, hasFrost ? frost : null);
+        const [hasSheen, sheen] = node.lookup_double('-liquid-sheen', false);
+        this._sheen = hasSheen ? sheen : 0;
+        this.backdrop.lens?.set({sheen: this._sheen});
         if (round === this._round && theme === this._theme && radius === this._cssRadius)
             return;
         if (round !== this._round || theme !== this._theme)

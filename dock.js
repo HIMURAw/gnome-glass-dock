@@ -7,7 +7,7 @@ import * as AppFavorites from 'resource:///org/gnome/shell/ui/appFavorites.js';
 import * as DND from 'resource:///org/gnome/shell/ui/dnd.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
-import {Glass} from './glass.js';
+import {Glass, dropRoom} from './glass.js';
 import {currentPalette} from './theme.js';
 import {AppIcon, DockIcon, Separator, ShowAppsIcon, TrashIcon} from './icons.js';
 
@@ -75,6 +75,14 @@ class RowLayout extends Clutter.LayoutManager {
 
 // Places the row at the bottom center of the dock area, the glass around it,
 // and the name label wherever the dock last put it.
+
+// ios theme: the dock is the Dynamic Island's drop turned over, rising from the bottom edge of
+// the screen (Umut, 2026-12-02: "adanın UI ının aynısını dock içinde"): the island's approved
+// fillet (kıvrım 25 x 0.6, uzunluk 3.1, 1.15x), corner 26 x 1.15, wings stretching to 4.2 under the
+// pointer.
+const IOS_DROP = {k: 25 * 0.6 * 1.15, along: 3.1, alongMax: 4.2, bottom: true};
+const IOS_RADIUS = Math.round(26 * 1.15);
+
 const DockLayout = GObject.registerClass(
 class DockLayout extends Clutter.LayoutManager {
     _init(dock) {
@@ -96,11 +104,13 @@ class DockLayout extends Clutter.LayoutManager {
         const x = box.x1 + Math.round((box.get_width() - rowWidth) / 2);
         const y = box.y2 - d.margin - d.padBottom - d.iconSize;
         d.row.allocate(new Clutter.ActorBox({x1: x, y1: y, x2: x + rowWidth, y2: y + d.iconSize}));
+        // A drop's glass runs down to the screen's edge and is wider by its fillet on each side.
+        const room = d.drop ? dropRoom(d.drop) : 0;
         d.glass.allocate(new Clutter.ActorBox({
-            x1: x - d.padX,
+            x1: x - d.padX - room,
             y1: y - d.padTop,
-            x2: x + rowWidth + d.padX,
-            y2: y + d.iconSize + d.padBottom,
+            x2: x + rowWidth + d.padX + room,
+            y2: d.drop ? box.y2 : y + d.iconSize + d.padBottom,
         }));
         const [, lw] = d.label.get_preferred_width(-1);
         const [, lh] = d.label.get_preferred_height(lw);
@@ -123,7 +133,8 @@ export class Dock {
         this.dotOffset = Math.round(this.padBottom * 0.3);
         this.spacing = Math.round(this.iconSize * 0.14);
         this.separatorWidth = Math.round(this.iconSize * 0.34);
-        this.margin = 8;
+        this.drop = currentPalette().liquid && currentPalette().round ? IOS_DROP : null;
+        this.margin = this.drop ? 0 : 8;
         this.labelPosition = [0, 0];
 
         this._items = [];
@@ -137,7 +148,8 @@ export class Dock {
         const height = this.iconSize + this.padTop + this.padBottom;
         this.glass = new Glass({
             style_class: 'gdock-glass',
-            radius: Math.round(height * 0.34),
+            radius: this.drop ? IOS_RADIUS : Math.round(height * 0.34),
+            drop: this.drop,
             reactive: true,
             track_hover: true,
         });
@@ -170,6 +182,7 @@ export class Dock {
         this.actor.connect('destroy', () => {
             this._gone = true;
             this._timeline.stop();
+            this._dropTimeline?.stop();
         });
 
         const appSystem = Shell.AppSystem.get_default();
@@ -322,6 +335,38 @@ export class Dock {
         if (!this.hovered)
             this._hoverX = null;
         this._kick();
+        if (this.drop && Boolean(this.hovered) !== Boolean(this._dropOn))
+            this._hoverDrop(this.hovered);
+    }
+
+    // ios: under the pointer the dock does not grow; its wings stretch along the edge and the
+    // rim frosts, as on the island.
+    _hoverDrop(on) {
+        this._dropOn = on;
+        this._dropTimeline?.stop();
+        const from = this._dropHover ?? 0;
+        const to = on ? 1 : 0;
+        const d = this.drop;
+        const apply = x => {
+            this._dropHover = x;
+            this.glass.setDropShape(d.along + (d.alongMax - d.along) * x, x);
+        };
+        if (!St.Settings.get().enable_animations) {
+            apply(to);
+            return;
+        }
+        const timeline = new Clutter.Timeline({actor: this.glass, duration: on ? 380 : 300});
+        timeline.connect('new-frame', () => {
+            const t = timeline.get_progress();
+            const e = on ? 1 - Math.pow(1 - t, 3) * Math.cos(t * 1.6) : 1 - Math.pow(1 - t, 3);
+            apply(from + (to - from) * e);
+        });
+        timeline.connect('stopped', (_t, finished) => {
+            if (finished)
+                apply(to);
+        });
+        this._dropTimeline = timeline;
+        timeline.start();
     }
 
     _targetScales() {

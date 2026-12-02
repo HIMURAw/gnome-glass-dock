@@ -8,7 +8,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {getPointerWatcher} from 'resource:///org/gnome/shell/ui/pointerWatcher.js';
 
 import {Dock} from './dock.js';
-import {setBlurEnabled, snapshotExclude} from './glass.js';
+import {dropRoom, setBlurEnabled, snapshotExclude} from './glass.js';
 import {LauncherEntries} from './launcher.js';
 import {WindowMotion} from './windows.js';
 import {GlassMenus} from './menus.js';
@@ -205,7 +205,9 @@ export default class GlassDockExtension extends Extension {
     _restingRect() {
         const box = this._dock.glass.get_allocation_box();
         const [cx, cy] = [this._container.x, this._container.y];
-        return {x: cx + box.x1, y: cy + box.y1, width: box.get_width(), height: box.get_height()};
+        // The body only, not the wings of an ios drop (they are see-through).
+        const room = this._dock.drop ? dropRoom(this._dock.drop) : 0;
+        return {x: cx + box.x1 + room, y: cy + box.y1, width: box.get_width() - 2 * room, height: box.get_height()};
     }
 
     // ---------- Overview ----------
