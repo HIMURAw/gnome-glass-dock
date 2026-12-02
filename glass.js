@@ -230,6 +230,7 @@ uniform float box_h;      // the actor's height: a morphing shape may be smaller
 uniform float glow;       // 0..1: the rim lights up in glow_r/g/b (charging, low battery, shutter)
 uniform float edge_blur;  // 0..1: the curved rim frosts over (the island under the pointer)
 uniform float sheen;      // 0..1: iOS-style reflections on the rim (glints, inner light, lower band)
+uniform float rim_only;   // 1: the sharp rim layer: only the bezel band, fading out inwards (Glass._rim)
 uniform float press;      // 0..1: light spreading from where the glass was pressed
 uniform float press_x;    // that point, px from the actor's centre
 uniform float press_y;
@@ -303,6 +304,13 @@ void main(void) {
         // Snell, air to glass (1.0 / 1.5), looking straight down: the ray bends inward.
         vec3 ray = refract(vec3(0.0, 0.0, -1.0), normal, 0.6667);
         vec2 offset = ray.xy / max(-ray.z, 0.2) * thickness * lens;
+        // The sharp rim layer: at the very edge the bend pulled the picture from hundreds of px
+        // away (streaks, colour fringes); iOS's edge magnifies, it does not smear.
+        if (rim_only > 0.5) {
+            float len = length(offset);
+            float cap = bezel * 0.9;
+            offset *= len > cap ? cap / len : 1.0;
+        }
         vec3 bent = vec3(grab(p + offset * (1.0 + dispersion), tex_size).r,
                          grab(p + offset, tex_size).g,
                          grab(p + offset * (1.0 - dispersion), tex_size).b);
@@ -374,12 +382,23 @@ void main(void) {
     }
     float dim = clamp(mix(dim_top, dim_bottom, clamp(uv.y, 0.0, 1.0)) * adapt, 0.0, 0.85);
     color *= 1.0 - dim;
-    color = mix(color, vec3(0.11, 0.11, 0.13), frost);
-    cogl_color_out = vec4(clamp(color, 0.0, 1.0), 1.0) * cogl_color_in.a;
+    // The sharp rim layer: the bezel bends the clear scene (iOS: the edge refracts what is
+    // behind sharply, the middle is frosted), and hands over to the frosted glass inwards.
+    float a = 1.0;
+    if (rim_only > 0.5) {
+        a = 1.0 - smoothstep(0.3, 0.95, clamp(depth / max(bezel, 1.0), 0.0, 1.0));
+        color = mix(color, vec3(0.11, 0.11, 0.13), frost * 0.5);
+    } else {
+        color = mix(color, vec3(0.11, 0.11, 0.13), frost);
+    }
+    cogl_color_out = vec4(clamp(color, 0.0, 1.0) * a, a) * cogl_color_in.a;
 }`;
 
 // Where the light comes from, as the direction an edge must face to catch it: top left,
 // like Apple's main highlight.
+// The rim layer's blur (px): just enough to soften subpixel text.
+const SHARP_BLUR = 3;
+
 const LIGHT = [-0.6, -0.8];
 
 export const LiquidLens = GObject.registerClass(
@@ -391,7 +410,7 @@ class LiquidLens extends Clutter.ShaderEffect {
         // Tuned on a test scene beside Apple's Siri panel (2026-11-27, variant B).
         this.depth = 2.0; // thickness per px of bezel
         this.bezelMax = 40;
-        this.set({lens: 1, sheen: 0, flip: 0, bulge: 0, press: 0, press_x: 0, press_y: 0, press_r: 1, box_h: 0, adaptive: 1, drop_room: 0, edge_blur: 0, glow: 0, glow_r: 1, glow_g: 1, glow_b: 1, attach: 0, flare: 0, along: 1, frost: 0.15, curve: 1.0, dispersion: 0.04, saturation: 1.35, dim_top: 0.32, dim_bottom: 0.08,
+        this.set({lens: 1, rim_only: 0, sheen: 0, flip: 0, bulge: 0, press: 0, press_x: 0, press_y: 0, press_r: 1, box_h: 0, adaptive: 1, drop_room: 0, edge_blur: 0, glow: 0, glow_r: 1, glow_g: 1, glow_b: 1, attach: 0, flare: 0, along: 1, frost: 0.15, curve: 1.0, dispersion: 0.04, saturation: 1.35, dim_top: 0.32, dim_bottom: 0.08,
             rim: 0.7, light_x: LIGHT[0], light_y: LIGHT[1]});
     }
 
@@ -590,12 +609,14 @@ export function holdSnapshots() {
 // be rounded, so the glass blurs its own copy.
 const Backdrop = GObject.registerClass(
 class Backdrop extends St.Widget {
-    _init() {
+    // sharp: no blur and no tint, the lens draws only its bezel band (the rim layer, Glass._rim).
+    _init({sharp = false} = {}) {
         super._init({
             clip_to_allocation: true,
             x_expand: true,
             y_expand: true,
         });
+        this._sharp = sharp;
         this._tint = new St.Widget({
             style_class: blurEnabled ? 'gdock-glass-tint' : 'gdock-glass-tint gdock-glass-solid',
         });
@@ -605,13 +626,16 @@ class Backdrop extends St.Widget {
         }
         this._shot = new St.Widget();
         this.add_child(this._shot);
-        this.add_child(this._tint);
+        if (!sharp)
+            this.add_child(this._tint);
+        // The rim layer gets a light blur only: the shape of what is behind stays readable, but
+        // the screen's subpixel text (red/blue edges) does not fringe once magnified.
         this._blur = new Shell.BlurEffect({
             mode: Shell.BlurMode.ACTOR,
-            radius: BLUR_RADIUS,
-            brightness: 0.9,
+            radius: sharp ? SHARP_BLUR : BLUR_RADIUS,
+            brightness: sharp ? 1 : 0.9,
         });
-        this._blurMax = BLUR_RADIUS;
+        this._blurMax = sharp ? SHARP_BLUR : BLUR_RADIUS;
         this.add_effect(this._blur);
         snapshot.clients.add(this);
         this.setSnapshot(snapshot.content);
@@ -625,19 +649,20 @@ class Backdrop extends St.Widget {
 
     // Round themes: the Cam Panel's bright frost, a little more blur.
     setRound(round) {
-        if (!this._blur)
+        if (!this._shot)
             return;
         this._syncLiquid();
         // A theme may tune its frost: blur (times the radius) and brightness (fume: heavier, darker).
         const p = currentPalette();
-        this._blur.brightness = round ? p.brightness ?? ROUND_BRIGHTNESS : 0.9;
+        if (!this._sharp)
+            this._blur.brightness = round ? p.brightness ?? ROUND_BRIGHTNESS : 0.9;
         // Liquid glass comes in Apple's two variants: regular (the default, frostier, for
         // anything with content on it) and clear (very transparent, with a dimming layer; for
         // media-rich scenes and short bold text, like the Siri panel). -liquid-clear: 1 in CSS.
         // tint (iOS 27's clear <-> tinted setting, 0..1): more blur, more dimming, a darker frost.
         const tint = p.liquid ? p.tint ?? 0.5 : 0.5;
         const blur = (this._clear && p.clear_blur ? p.clear_blur : p.blur ?? ROUND_BLUR) * (0.6 + 0.8 * tint);
-        this._blurMax = round ? Math.round(BLUR_RADIUS * blur) : BLUR_RADIUS;
+        this._blurMax = this._sharp ? SHARP_BLUR : round ? Math.round(BLUR_RADIUS * blur) : BLUR_RADIUS;
         const dim = 0.7 + 0.6 * tint;
         this._lens?.set({
             dim_top: this._toneDim ?? (this._clear ? 0.32 : 0.14) * dim,
@@ -675,6 +700,9 @@ class Backdrop extends St.Widget {
             return;
         if (want) {
             this._lens = new LiquidLens();
+            // The rim layer bends a sharp picture: much less dispersion, or the colours fringe.
+            if (this._sharp)
+                this._lens.set({rim_only: 1, dispersion: 0.012});
             this.add_effect(this._lens);
             if (this._shape)
                 this._lens.setGeometry(...this._shape);
@@ -707,6 +735,7 @@ class Backdrop extends St.Widget {
         this._tint.allocate(new Clutter.ActorBox({x1: 0, y1: 0, x2: box.get_width(), y2: box.get_height()}));
         if (!this._shot)
             return;
+        // (the sharp rim layer has no tint child; allocating it anyway is harmless)
         // Lined up with the screen, so the blur shows exactly what is behind.
         const [px, py] = this.get_parent().get_transformed_position();
         const x = px + box.x1;
@@ -737,6 +766,12 @@ class Glass extends St.Widget {
         this._drop = drop;
         this.backdrop = new Backdrop();
         this.add_child(this.backdrop);
+        // A drop's rim refracts the sharp scene, as iOS's does (the frosted backdrop alone bent
+        // a blurred picture, and the edge read as no glass at all; Umut, 2026-12-02).
+        if (drop && blurEnabled) {
+            this._rim = new Backdrop({sharp: true});
+            this.add_child(this._rim);
+        }
         this._mask = new RoundedMask();
         this.add_effect(this._mask);
         this.connect('style-changed', () => {
@@ -755,6 +790,17 @@ class Glass extends St.Widget {
         });
     }
 
+    // The frosted backdrop, and the sharp rim layer over it if there is one.
+    _backdrops() {
+        return this._rim ? [this.backdrop, this._rim] : [this.backdrop];
+    }
+
+    // Both lenses get the same numbers (the rim layer draws the same shape and light).
+    _lensSet(values) {
+        this.backdrop.lens?.set(values);
+        this._rim?.lens?.set(values);
+    }
+
     // The drop's fillet length now (the island stretches its wings under the pointer) and how
     // much its rim is frosted; changes only uniforms, no relayout.
     setDropShape(along, edgeBlur) {
@@ -764,7 +810,7 @@ class Glass extends St.Widget {
         this._along = along;
         if (this._round && isLiquid()) {
             this._mask.setAttach(d.k, along, dropRoom(d));
-            this.backdrop.lens?.set({along, edge_blur: edgeBlur});
+            this._lensSet({along, edge_blur: edgeBlur});
         }
     }
 
@@ -783,6 +829,22 @@ class Glass extends St.Widget {
         super.vfunc_allocate(box);
         const w = box.get_width();
         const h = box.get_height();
+        // A hanging drop: children asking for START sit at the top of the box. The bin layout
+        // centred them, and while the box is bigger than the shape (a morph, the jelly) the
+        // island's content sat in the middle of the box, outside the shape.
+        if (this._drop && !this._drop.bottom) {
+            const content = this.get_theme_node().get_content_box(new Clutter.ActorBox({x1: 0, y1: 0, x2: w, y2: h}));
+            for (const child of this.get_children()) {
+                if (child === this.backdrop || child === this._rim || !child.visible ||
+                    child.y_align !== Clutter.ActorAlign.START)
+                    continue;
+                const a = child.get_allocation_box();
+                if (Math.abs(a.y1 - content.y1) < 0.5)
+                    continue;
+                const ch = a.get_height();
+                child.allocate(new Clutter.ActorBox({x1: a.x1, y1: content.y1, x2: a.x2, y2: content.y1 + ch}));
+            }
+        }
         // Offscreen effects cannot render an empty texture.
         this._mask.enabled = w >= 1 && h >= 1;
         this._boxSize = [w, h];
@@ -810,9 +872,9 @@ class Glass extends St.Widget {
         // drop.bottom: the drop rises from the bottom edge of the screen (the dock).
         const flip = d?.bottom ? 1 : 0;
         this._mask.set_uniform_value('flip', asFloat(flip));
-        this.backdrop.lens?.set({attach: d ? 1 : 0, flare: d ? d.k : 0, along, drop_room: f, flip, sheen: this._sheen ?? 0});
+        this._lensSet({attach: d ? 1 : 0, flare: d ? d.k : 0, along, drop_room: f, flip, sheen: this._sheen ?? 0});
         this._mask.setGeometry(w, h, r, bh);
-        this.backdrop.setShape(w, h, r, bh);
+        for (const b of this._backdrops()) b.setShape(w, h, r, bh);
     }
 
     // The drop's body size while it morphs (null: follow the actor). Setting them only changes
@@ -881,11 +943,11 @@ class Glass extends St.Widget {
             j.x += j.v * dt;
             const flare = Math.min(1, Math.abs(speed) / 1800);
             this._mask.set_uniform_value('bulge', asFloat(j.x));
-            this.backdrop.lens?.set({bulge: j.x, sheen: (this._sheen ?? 0) * (1 + 0.9 * flare)});
+            this._lensSet({bulge: j.x, sheen: (this._sheen ?? 0) * (1 + 0.9 * flare)});
             if (!speed && Math.abs(j.x) < 0.05 && Math.abs(j.v) < 0.5) {
                 j.x = j.v = 0;
                 this._mask.set_uniform_value('bulge', asFloat(0));
-                this.backdrop.lens?.set({bulge: 0, sheen: this._sheen ?? 0});
+                this._lensSet({bulge: 0, sheen: this._sheen ?? 0});
                 tl.stop();
                 this._jellyTimeline = null;
                 const done = this._jellyDone;
@@ -920,14 +982,14 @@ class Glass extends St.Widget {
         if (!ok)
             return;
         const [w, h] = this._boxSize ?? [this.width, this.height];
-        lens.set({press_x: lx - w / 2, press_y: ly - h / 2});
+        this._lensSet({press_x: lx - w / 2, press_y: ly - h / 2});
         this._pressTimeline?.stop();
         const tl = new Clutter.Timeline({actor: this, duration: 650});
         tl.connect('new-frame', () => {
             const t = tl.get_progress();
-            lens.set({press: Math.pow(1 - t, 1.6), press_r: 24 + 150 * (1 - Math.pow(1 - t, 2))});
+            this._lensSet({press: Math.pow(1 - t, 1.6), press_r: 24 + 150 * (1 - Math.pow(1 - t, 2))});
         });
-        tl.connect('stopped', () => lens.set({press: 0}));
+        tl.connect('stopped', () => this._lensSet({press: 0}));
         this._pressTimeline = tl;
         tl.start();
     }
@@ -939,7 +1001,7 @@ class Glass extends St.Widget {
         if (!on) {
             this._lightWatch?.remove();
             this._lightWatch = null;
-            this.backdrop.lens?.set({light_x: LIGHT[0], light_y: LIGHT[1]});
+            this._lensSet({light_x: LIGHT[0], light_y: LIGHT[1]});
             return;
         }
         if (this._lightWatch)
@@ -969,7 +1031,7 @@ class Glass extends St.Widget {
         if (Math.abs(lx - this._light[0]) + Math.abs(ly - this._light[1]) < 0.05)
             return;
         this._light = [lx, ly];
-        lens.set({light_x: lx, light_y: ly});
+        this._lensSet({light_x: lx, light_y: ly});
     }
 
     // Only the visible body takes the pointer (a drop's actor is much wider than its body, and
@@ -999,20 +1061,20 @@ class Glass extends St.Widget {
         const radius = ok ? css : -1;
         const theme = `${currentPalette().name}:${currentPalette().tint}`;
         const [hasClear, clear] = this.get_theme_node().lookup_double('-liquid-clear', false);
-        this.backdrop.setClear?.(hasClear && clear > 0.5);
+        for (const b of this._backdrops()) b.setClear(hasClear && clear > 0.5);
         // A glass may ask for its own darkness: -liquid-dim (0..1, how much of what is behind is
         // darkened) and -liquid-frost (0..1 towards a dark grey), like the island in Umut's sketch.
         const node = this.get_theme_node();
         const [hasDim, dim] = node.lookup_double('-liquid-dim', false);
         const [hasFrost, frost] = node.lookup_double('-liquid-frost', false);
-        this.backdrop.setTone?.(hasDim ? dim : null, hasFrost ? frost : null);
+        for (const b of this._backdrops()) b.setTone(hasDim ? dim : null, hasFrost ? frost : null);
         const [hasSheen, sheen] = node.lookup_double('-liquid-sheen', false);
         this._sheen = hasSheen ? sheen : 0;
-        this.backdrop.lens?.set({sheen: this._sheen});
+        this._lensSet({sheen: this._sheen});
         if (round === this._round && theme === this._theme && radius === this._cssRadius)
             return;
         if (round !== this._round || theme !== this._theme)
-            this.backdrop.setRound(round);
+            for (const b of this._backdrops()) b.setRound(round);
         this._round = round;
         this._theme = theme;
         this._cssRadius = radius;
@@ -1028,6 +1090,6 @@ class Glass extends St.Widget {
 
     // Call when the glass moves without being re-laid out (translation, etc.).
     syncBackdrop() {
-        this.backdrop.queue_relayout();
+        for (const b of this._backdrops()) b.queue_relayout();
     }
 });
