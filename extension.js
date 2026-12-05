@@ -5,7 +5,6 @@ import St from 'gi://St';
 
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
-import {getPointerWatcher} from 'resource:///org/gnome/shell/ui/pointerWatcher.js';
 
 import {Dock} from './dock.js';
 import {dropRoom, setBlurEnabled, snapshotExclude} from './glass.js';
@@ -25,6 +24,32 @@ const REVEAL_SLACK = 40;
 // Desktop Icons NG (and forks) let other extensions reserve room on the desktop
 // through an object tagged with this id, the same way Dash to Dock does.
 const DESKTOP_ICONS_ID = '130cbc66-235c-4bd6-8571-98d2d8bba5e2';
+
+
+// The pointer, read every `interval` ms; calls back when it moved. GNOME's PointerWatcher stops
+// polling while the session counts as idle and over a fullscreen video the edge reveal never came
+// (Umut, 2026-12-05: "tam ekrandayken mouse adanın ve dock'un üstüne gittiğimde görünür olmuyor"),
+// so the auto-hide keeps its own clock. Only while auto-hide is on.
+function pollPointer(interval, callback) {
+    let lastX = NaN;
+    let lastY = NaN;
+    let id = GLib.timeout_add(GLib.PRIORITY_DEFAULT, interval, () => {
+        const [x, y] = global.get_pointer();
+        if (x !== lastX || y !== lastY) {
+            lastX = x;
+            lastY = y;
+            callback(x, y);
+        }
+        return GLib.SOURCE_CONTINUE;
+    });
+    return {
+        remove() {
+            if (id)
+                GLib.source_remove(id);
+            id = 0;
+        },
+    };
+}
 
 export default class GlassDockExtension extends Extension {
     enable() {
@@ -357,7 +382,7 @@ export default class GlassDockExtension extends Extension {
         // focused window opaque). Compositing stays on for as long as auto-hide is.
         this._keepComposited(on);
         if (on && !this._pointerWatch)
-            this._pointerWatch = getPointerWatcher().addWatch(100, (x, y) => this._onPointerMove(x, y));
+            this._pointerWatch = pollPointer(100, (x, y) => this._onPointerMove(x, y));
         else if (!on && this._pointerWatch) {
             this._pointerWatch.remove();
             this._pointerWatch = null;
@@ -450,6 +475,17 @@ export default class GlassDockExtension extends Extension {
             if (!this._inOverview)
                 this._container.show();
             spring(this._container, {translation_y: 0}, {response: 0.42, damping: 0.74});
+            // If the spring could not run (no frame for it yet over a fullscreen window), the
+            // dock must still end up on screen.
+            this._timeout(900, () => {
+                if (!this._hidden && !this._inOverview &&
+                    (!this._container.visible || Math.abs(this._container.translation_y) >= 2)) {
+                    stopSpring(this._container);
+                    this._container.show();
+                    this._container.translation_y = 0;
+                }
+                return GLib.SOURCE_REMOVE;
+            });
             if (smoke) {
                 reveal(this._dock.row, {delay: 40, duration: 380, rise: 0});
             } else {
