@@ -11,10 +11,16 @@ import {getPointerWatcher} from 'resource:///org/gnome/shell/ui/pointerWatcher.j
 import {currentPalette} from './theme.js';
 
 const BLUR_RADIUS = 18;
-// The windows behind the glass are re-blurred at most this often (ms).
-// 500 since 2026-10-13: the wallpaper is a video now, so what is behind changes every frame and
-// this is what sets how often each glass re-blurs. Twice a second reads fine under the blur.
-const REFRESH = 500;
+// What is behind the glass is re-captured at most this often (ms), and only after something on
+// that screen was redrawn. Each glass captures only its own area (plus PAD for the blur and the
+// lens), so this can follow a video wallpaper or a window smoothly. Until 2026-12-05 every
+// extension painted both whole screens (3840x1200 px and more) twice a second, unsynchronized:
+// the desktop hitched several times a second and the picture behind the glass jumped (Umut:
+// "cam efekti tam çalışmıyor, arkaplanı kasıyor gibi").
+const REFRESH = 33;
+const PAD = 64;
+// After a capture the glasses redraw for a frame or two: not a change behind them (ms).
+const QUIET = 45;
 
 // Blur is the costly part; with it off every glass is a plain dark surface.
 // Set before building any glass (the extension rebuilds when it changes).
@@ -475,11 +481,7 @@ function themeFrame(actor) {
 // cursor left out) is taken for all glasses at most every REFRESH ms and each
 // backdrop just shows and blurs that texture: between snapshots nothing behind a
 // glass changes, and a finished frame cannot be caught mid-paint.
-const snapshot = {content: null, at: 0, timer: 0, idle: 0, startup: 0, clients: new Set()};
-
-function snapshotSource() {
-    return global.stage;
-}
+const snapshot = {at: 0, due: 0, idle: 0, startup: 0, paintId: 0, rects: [], clients: new Set()};
 
 // Extra actors (the island's strip, the dock) blanked out of the snapshot on top of
 // every glass itself, so a glass never sees its own extension in what is "behind".
@@ -514,18 +516,49 @@ function takeSnapshot() {
                 // a disposed actor: skip it
             }
         }
-        let scale = 1;
-        try {
-            scale = global.display.get_monitor_scale(global.display.get_primary_monitor());
-        } catch {
-            scale = 1;
+        // One capture per glass (its backdrops share it): the glass's box on screen, padded.
+        const [sw, sh] = global.stage.get_size();
+        const groups = new Map();
+        for (const backdrop of snapshot.clients) {
+            const glass = backdrop.get_parent();
+            if (!backdrop.mapped || !glass)
+                continue;
+            if (!groups.has(glass))
+                groups.set(glass, []);
+            groups.get(glass).push(backdrop);
         }
-        const [w, h] = global.stage.get_size();
-        const rect = new Mtk.Rectangle({x: 0, y: 0, width: Math.round(w), height: Math.round(h)});
-        snapshot.content = global.stage.paint_to_content(rect, scale, null, Clutter.PaintFlag.NO_CURSORS);
+        const rects = [];
+        for (const [glass, backdrops] of groups) {
+            const [gx, gy] = glass.get_transformed_position();
+            const [gw, gh] = glass.get_transformed_size();
+            const x = Math.max(0, Math.floor(gx - PAD));
+            const y = Math.max(0, Math.floor(gy - PAD));
+            const width = Math.min(Math.ceil(sw), Math.ceil(gx + gw + PAD)) - x;
+            const height = Math.min(Math.ceil(sh), Math.ceil(gy + gh + PAD)) - y;
+            if (width < 1 || height < 1)
+                continue;
+            const rect = new Mtk.Rectangle({x, y, width, height});
+            let scale = 1;
+            try {
+                scale = global.display.get_monitor_scale(global.display.get_monitor_index_for_rect(rect));
+            } catch {
+                scale = 1;
+            }
+            const content = global.stage.paint_to_content(rect, scale, null, Clutter.PaintFlag.NO_CURSORS);
+            const area = {x, y, width, height};
+            rects.push(area);
+            for (const backdrop of backdrops)
+                backdrop.setSnapshot(content, area);
+        }
+        snapshot.rects = rects;
+        // The glasses redraw with the new picture: those frames are ours, not a change behind
+        // them (counting one frame was not enough: with two screens and the rim layer the update
+        // came as several paints and the captures fed themselves at 35 fps on an idle desktop).
+        // Shared by every extension with this glass (island, dock): each one's redraw is not a
+        // change for the others either, or they set each other off without end.
+        globalThis.__liquidGlassQuietUntil = GLib.get_monotonic_time() / 1000 + QUIET;
     } catch (e) {
         console.error('Glass Dock: snapshot failed', e);
-        return;
     } finally {
         for (const [actor, override] of blanked) {
             try {
@@ -535,22 +568,54 @@ function takeSnapshot() {
             }
         }
     }
-    for (const backdrop of snapshot.clients)
-        backdrop.setSnapshot(snapshot.content);
+}
+
+// A capture as soon as REFRESH allows (coalesced).
+function scheduleSnapshot() {
+    if (snapshot.due || snapshot.held || snapshot.startup)
+        return;
+    const wait = Math.max(0, Math.round(snapshot.at + REFRESH - GLib.get_monotonic_time() / 1000));
+    snapshot.due = GLib.timeout_add(GLib.PRIORITY_DEFAULT, wait, () => {
+        snapshot.due = 0;
+        if ([...snapshot.clients].some(c => c.mapped))
+            takeSnapshot();
+        return GLib.SOURCE_REMOVE;
+    });
+}
+
+// Something was redrawn: if it was on a screen under a glass, what is behind may have changed.
+function onStagePainted(_stage, view) {
+    if (GLib.get_monotonic_time() / 1000 < (globalThis.__liquidGlassQuietUntil ?? 0))
+        return;
+    let layout = null;
+    try {
+        layout = view?.get_layout?.();
+    } catch {
+        layout = null;
+    }
+    if (layout && snapshot.rects.length && !snapshot.rects.some(r =>
+        r.x < layout.x + layout.width && r.x + r.width > layout.x &&
+        r.y < layout.y + layout.height && r.y + r.height > layout.y))
+        return;
+    scheduleSnapshot();
 }
 
 function stopSnapshots() {
-    for (const id of [snapshot.timer, snapshot.idle])
+    for (const id of [snapshot.due, snapshot.idle])
         if (id)
             GLib.source_remove(id);
-    snapshot.timer = snapshot.idle = 0;
+    snapshot.due = snapshot.idle = 0;
+    if (snapshot.paintId) {
+        global.stage.disconnect(snapshot.paintId);
+        snapshot.paintId = 0;
+    }
     if (snapshot.startup) {
         Main.layoutManager.disconnect(snapshot.startup);
         snapshot.startup = 0;
     }
-    snapshot.content = null; // free the texture while every glass is off screen
+    snapshot.rects = [];
     for (const backdrop of snapshot.clients)
-        backdrop.setSnapshot(null);
+        backdrop.setSnapshot(null); // free the textures while every glass is off screen
 }
 
 function syncSnapshots() {
@@ -572,7 +637,7 @@ function syncSnapshots() {
     }
     // Never synchronously: a map notification can arrive mid-layout, and painting
     // the scene to a texture right then would re-enter it.
-    if (!snapshot.content && !snapshot.idle) {
+    if (!snapshot.idle) {
         snapshot.idle = GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
             snapshot.idle = 0;
             if ([...snapshot.clients].some(b => b.mapped))
@@ -580,20 +645,8 @@ function syncSnapshots() {
             return GLib.SOURCE_REMOVE;
         });
     }
-    if (!snapshot.timer) {
-        snapshot.timer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, REFRESH, () => {
-            if (![...snapshot.clients].some(b => b.mapped)) {
-                snapshot.timer = 0;
-                stopSnapshots();
-                return GLib.SOURCE_REMOVE;
-            }
-            // Not while a glass is morphing: painting the whole stage to a texture in the middle
-            // of an animation drops frames, and what is behind does not change because of it.
-            if (!snapshot.held)
-                takeSnapshot();
-            return GLib.SOURCE_CONTINUE;
-        });
-    }
+    if (!snapshot.paintId)
+        snapshot.paintId = global.stage.connect('after-paint', onStagePainted);
 }
 
 // Holds the background snapshots while an animation runs (counted; release with the returned
@@ -606,6 +659,8 @@ export function holdSnapshots() {
             return;
         released = true;
         snapshot.held = Math.max(0, snapshot.held - 1);
+        if (!snapshot.held && snapshot.paintId)
+            scheduleSnapshot();
     };
 }
 
@@ -643,7 +698,6 @@ class Backdrop extends St.Widget {
         this._blurMax = sharp ? SHARP_BLUR : BLUR_RADIUS;
         this.add_effect(this._blur);
         snapshot.clients.add(this);
-        this.setSnapshot(snapshot.content);
         this.connect('notify::mapped', () => syncSnapshots());
         this.connect('destroy', () => {
             this._shot = null;
@@ -694,8 +748,12 @@ class Backdrop extends St.Widget {
         this.setRound(isRound());
     }
 
-    setSnapshot(content) {
+    // content: the scene behind, captured over area {x, y, width, height} (stage coordinates).
+    setSnapshot(content, area = null) {
+        this._shotArea = content ? area : null;
         this._shot?.set_content(content);
+        if (this._shot)
+            this.queue_relayout();
     }
 
     // ios theme: the Liquid Glass lens after the blur (effects run in the order added).
@@ -745,8 +803,27 @@ class Backdrop extends St.Widget {
         const [px, py] = this.get_parent().get_transformed_position();
         const x = px + box.x1;
         const y = py + box.y1;
-        const [w, h] = snapshotSource().get_size();
-        this._shot.allocate(new Clutter.ActorBox({x1: -x, y1: -y, x2: -x + w, y2: -y + h}));
+        const area = this._shotArea;
+        if (area) {
+            this._shot.allocate(new Clutter.ActorBox({x1: area.x - x, y1: area.y - y,
+                x2: area.x - x + area.width, y2: area.y - y + area.height}));
+            // The glass grew or moved past its capture: capture again soon.
+            const glass = this.get_parent();
+            // (only the part on the stage counts: the dock runs past the bottom edge, a hidden
+            // island past the top, and comparing those parts asked for a capture on every one)
+            const [gw, gh] = glass.get_transformed_size();
+            const [gx, gy] = glass.get_transformed_position();
+            const [sw, sh] = global.stage.get_size();
+            const x1 = Math.max(0, gx);
+            const y1 = Math.max(0, gy);
+            const x2 = Math.min(sw, gx + gw);
+            const y2 = Math.min(sh, gy + gh);
+            if (x2 > x1 && y2 > y1 && (x1 < area.x - 0.5 || y1 < area.y - 0.5 ||
+                x2 > area.x + area.width + 0.5 || y2 > area.y + area.height + 0.5))
+                scheduleSnapshot();
+        } else {
+            this._shot.allocate(new Clutter.ActorBox({x1: 0, y1: 0, x2: 0, y2: 0}));
+        }
 
         // The blur downscales by its radius; on a small actor a large radius would
         // shrink the texture to nothing.
