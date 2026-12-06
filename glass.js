@@ -243,6 +243,7 @@ uniform float glow;       // 0..1: the rim lights up in glow_r/g/b (charging, lo
 uniform float edge_blur;  // 0..1: the curved rim frosts over (the island under the pointer)
 uniform float sheen;      // 0..1: iOS-style reflections on the rim (glints, inner light, lower band)
 uniform float rim_only;   // 1: the sharp rim layer: only the bezel band, fading out inwards (Glass._rim)
+uniform float spill;      // 0..1: how much the rim's light takes the colour of what is behind
 uniform float press;      // 0..1: light spreading from where the glass was pressed
 uniform float press_x;    // that point, px from the actor's centre
 uniform float press_y;
@@ -306,6 +307,14 @@ void main(void) {
     vec3 color = texture2D(tex, uv).rgb;
 
     if (lens > 0.0 && depth < bezel && depth > -1.0) {
+        // Light from colourful content nearby spills onto the rim (Apple: "light from colorful
+        // content nearby can subtly spill onto its surface"): the highlights take the hue of
+        // what is behind, at the same brightness. Five fixed texels, only in the rim band.
+        vec3 amb = (texture2D(tex, vec2(0.5, 0.5)).rgb + texture2D(tex, vec2(0.08, 0.5)).rgb +
+                    texture2D(tex, vec2(0.92, 0.5)).rgb + texture2D(tex, vec2(0.5, 0.08)).rgb +
+                    texture2D(tex, vec2(0.5, 0.92)).rgb) / 5.0;
+        float amb_l = dot(amb, vec3(0.2126, 0.7152, 0.0722));
+        vec3 tint = mix(vec3(1.0), clamp(amb / max(amb_l, 0.04), 0.0, 1.8), spill);
         // Outward normal of the outline (the SDF's gradient).
         vec2 e = vec2(0.5, 0.0);
         vec2 n = normalize(vec2(shape(p + e.xy, half_size, radius) - shape(p - e.xy, half_size, radius),
@@ -355,7 +364,7 @@ void main(void) {
         float back = max(dot(n, -light), 0.0) * 0.7;
         float line = 1.0 - smoothstep(0.0, 1.6, depth);
         float fresnel = pow(u, 3.0) * 0.18;
-        color += vec3(rim * lens * (line * (0.35 + facing * 0.9 + back) + fresnel * (0.4 + facing)));
+        color += tint * (rim * lens * (line * (0.35 + facing * 0.9 + back) + fresnel * (0.4 + facing)));
         // Sheen (iOS 27): a wider bright edge, sharp glints where the edge faces the light (top
         // left) and its opposite (bottom right), a soft light along the inside of the rim, and
         // the light gathered in the lower edge, so the glass reads even over a dark wallpaper.
@@ -364,7 +373,7 @@ void main(void) {
             float inner = exp(-max(depth, 0.0) / 7.0);
             float glint = pow(facing, 5.0) + 0.6 * pow(max(dot(n, -light), 0.0), 5.0);
             float lower = pow(max(flip > 0.5 ? -n.y : n.y, 0.0), 2.0) * exp(-max(depth, 0.0) / 5.0);
-            color += vec3(sheen * lens * (edge * (0.18 + 0.75 * glint) + inner * 0.10 + lower * 0.22));
+            color += tint * (sheen * lens * (edge * (0.18 + 0.75 * glint) + inner * 0.10 + lower * 0.22));
         }
         color += vec3(glow_r, glow_g, glow_b) * glow * (line * 1.6 + u * u * 0.5);
         // The press light reaches the rim too, brightest on the edge nearest to it.
@@ -418,6 +427,119 @@ const SHARP_BLUR = 3;
 
 const LIGHT = [-0.6, -0.8];
 
+// The shadow a drop casts (ios; Apple: "shadows help elements feel grounded", and as glass grows
+// "it casts deeper, richer shadows"). Drawn by a sibling below the glass, a little bigger than it,
+// from the glass's own distance field (the same shape() as the mask), so it follows every morph by
+// uniforms alone. Its box only ever grows, like the rim layer's: no texture is reallocated per
+// frame.
+const SHADOW_SHADER = `
+uniform sampler2D tex;
+uniform float width;
+uniform float height;
+uniform float radius;
+uniform float attach;
+uniform float flare;
+uniform float along;
+uniform float drop_room;
+uniform float bulge;
+uniform float flip;
+uniform float box_h;
+uniform float tex_w;
+uniform float tex_h;
+uniform float cx;         // the glass's centre from this actor's centre (px)
+uniform float cy;
+uniform float drop;       // px the shadow falls below the glass
+uniform float sigma;      // px, its softness
+uniform float strength;   // 0..1, its darkness right at the edge
+${MASK_SHADER.slice(MASK_SHADER.indexOf('float sdf('), MASK_SHADER.indexOf('void main'))}
+void main(void) {
+    vec2 uv = cogl_tex_coord_in[0].xy;
+    vec2 tex_size = vec2(tex_w, tex_h);
+    vec2 p = uv * tex_size - tex_size * 0.5 - vec2(cx, cy + drop);
+    vec2 hs = vec2(width, height) * 0.5;
+    // Only around the lower part of the body: a drop hangs from the screen's edge, and along
+    // the edge (its fillets, the wings) a shadow would read as a dark seam.
+    float yt = (flip > 0.5 ? -p.y : p.y) + (box_h > 0.0 ? box_h : height) * 0.5;
+    float low = smoothstep(height * 0.35, height * 0.85, yt);
+    if (low <= 0.0) {
+        cogl_color_out = vec4(0.0);
+        return;
+    }
+    float d = shape(p, hs, radius);
+    if (d > 4.0 * sigma + 8.0 * along) {
+        cogl_color_out = vec4(0.0);
+        return;
+    }
+    // The shape's distance is stretched beside a drop's body (its fillets run along): divide
+    // by its slope for the true distance, or the shadow spreads hundreds of px sideways.
+    if (d > 0.0) {
+        vec2 e = vec2(1.0, 0.0);
+        vec2 g = vec2(shape(p + e.xy, hs, radius) - shape(p - e.xy, hs, radius),
+                      shape(p + e.yx, hs, radius) - shape(p - e.yx, hs, radius)) * 0.5;
+        d /= max(length(g), 0.05);
+    }
+    // Under the glass nothing shows (it paints its own picture over this); outside, a soft
+    // gaussian falloff from the edge.
+    float a = low * (d <= 0.0 ? strength : strength * exp(-d * d / (2.0 * sigma * sigma)));
+    cogl_color_out = vec4(0.0, 0.0, 0.0, a) * cogl_color_in.a;
+}`;
+
+// How far the shadow can reach past the glass (px): its box is this much bigger on each side.
+const SHADOW_ROOM = 64;
+
+const ShadowEffect = GObject.registerClass(
+class ShadowEffect extends Clutter.ShaderEffect {
+    _init() {
+        super._init();
+        this.set_shader_source(SHADOW_SHADER);
+        this._values = {};
+    }
+
+    set(values) {
+        for (const [name, v] of Object.entries(values)) {
+            if (this._values[name] === v)
+                continue;
+            this._values[name] = v;
+            this.set_uniform_value(name, asFloat(v));
+        }
+    }
+
+    vfunc_paint_target(node, paintContext) {
+        const [ok, dw, dh] = this.get_target_size();
+        const scale = this.actor?.get_resource_scale?.() || 1;
+        if (ok)
+            this.set({tex_w: dw / scale, tex_h: dh / scale});
+        super.vfunc_paint_target(node, paintContext);
+    }
+});
+
+const GlassShadow = GObject.registerClass(
+class GlassShadow extends St.Widget {
+    _init() {
+        super._init({style: 'background-color: black;', reactive: false, visible: false});
+        this.placed = false;
+        this.shade = new ShadowEffect();
+        this.shade.set({attach: 0, flare: 0, along: 1, drop_room: 0, bulge: 0, flip: 0, box_h: 0,
+            width: 1, height: 1, radius: 0, cx: 0, cy: 0, drop: 0, sigma: 8, strength: 0});
+        this.add_effect(this.shade);
+    }
+
+    // Allocated by its glass (the parent's layout does not know it): the glass box plus room,
+    // grown only, centred on the glass.
+    place(box) {
+        const w = box.get_width();
+        const h = box.get_height();
+        const [cw, ch] = this._cap = [
+            Math.max(this._cap?.[0] ?? 0, Math.ceil(w) + 2 * SHADOW_ROOM),
+            Math.max(this._cap?.[1] ?? 0, Math.ceil(h) + 2 * SHADOW_ROOM),
+        ];
+        const x1 = Math.floor(box.x1 + w / 2 - cw / 2);
+        const y1 = Math.floor(box.y1 + h / 2 - ch / 2);
+        this.allocate(new Clutter.ActorBox({x1, y1, x2: x1 + cw, y2: y1 + ch}));
+        this.shade.set({cx: box.x1 + w / 2 - (x1 + cw / 2), cy: box.y1 + h / 2 - (y1 + ch / 2)});
+    }
+});
+
 export const LiquidLens = GObject.registerClass(
 class LiquidLens extends Clutter.ShaderEffect {
     _init() {
@@ -427,7 +549,7 @@ class LiquidLens extends Clutter.ShaderEffect {
         // Tuned on a test scene beside Apple's Siri panel (2026-11-27, variant B).
         this.depth = 2.0; // thickness per px of bezel
         this.bezelMax = 40;
-        this.set({lens: 1, rim_only: 0, sheen: 0, flip: 0, bulge: 0, press: 0, press_x: 0, press_y: 0, press_r: 1, box_h: 0, adaptive: 1, drop_room: 0, edge_blur: 0, glow: 0, glow_r: 1, glow_g: 1, glow_b: 1, attach: 0, flare: 0, along: 1, frost: 0.15, curve: 1.0, dispersion: 0.04, saturation: 1.35, dim_top: 0.32, dim_bottom: 0.08,
+        this.set({lens: 1, spill: 0.4, rim_only: 0, sheen: 0, flip: 0, bulge: 0, press: 0, press_x: 0, press_y: 0, press_r: 1, box_h: 0, adaptive: 1, drop_room: 0, edge_blur: 0, glow: 0, glow_r: 1, glow_g: 1, glow_b: 1, attach: 0, flare: 0, along: 1, frost: 0.15, curve: 1.0, dispersion: 0.04, saturation: 1.35, dim_top: 0.32, dim_bottom: 0.08,
             rim: 0.7, light_x: LIGHT[0], light_y: LIGHT[1]});
     }
 
@@ -958,6 +1080,39 @@ class Glass extends St.Widget {
         }
         this._mask = new RoundedMask();
         this.add_effect(this._mask);
+        // A drop casts a shadow: a sibling just below it (the glass clips its own children).
+        if (drop) {
+            this._shadow = new GlassShadow();
+            // Destroyed with the parent (C side) before the glass: forget it then.
+            this._shadow.connect('destroy', () => (this._shadow = null));
+            const sync = () => {
+                const shadow = this._shadow;
+                if (!shadow)
+                    return;
+                const show = this.visible && Boolean(this._round) && isLiquid() && Boolean(shadow.placed);
+                shadow.opacity = this.opacity;
+                if (shadow.visible === show)
+                    return;
+                shadow.visible = show;
+                // The parent's layout does not allocate it; the glass does, on its next allocation.
+                if (show)
+                    this.queue_relayout();
+            };
+            this.connect('parent-set', () => {
+                const shadow = this._shadow;
+                const parent = this.get_parent();
+                if (!shadow)
+                    return;
+                shadow.placed = false;
+                shadow.visible = false;
+                shadow.get_parent()?.remove_child(shadow);
+                if (parent)
+                    parent.insert_child_below(shadow, this);
+            });
+            this.connect('notify::visible', sync);
+            this.connect('notify::opacity', sync);
+            this._syncShadow = sync;
+        }
         this.connect('style-changed', () => {
             this._mask.setFrame(...themeFrame(this));
             this._syncTheme();
@@ -966,6 +1121,12 @@ class Glass extends St.Widget {
         this._round = null;
         this._cssRadius = -1;
         this.connect('destroy', () => {
+            this._shadow?.destroy();
+            this._shadow = null;
+            if (this._sweepDelay)
+                GLib.source_remove(this._sweepDelay);
+            this._sweepDelay = 0;
+            this._sweepTimeline?.stop();
             this._jellyTimeline?.stop();
             this._jellyDone = null;
             this._pressTimeline?.stop();
@@ -1042,6 +1203,11 @@ class Glass extends St.Widget {
             const oy = Math.floor((ch - h) / 2);
             this._rim.allocate(new Clutter.ActorBox({x1: -ox, y1: -oy, x2: cw - ox, y2: ch - oy}));
         }
+        if (this._shadow?.get_parent() === this.get_parent() && w >= 1 && h >= 1) {
+            this._shadow.place(box);
+            this._shadow.placed = true;
+            this._syncShadow();
+        }
         // Offscreen effects cannot render an empty texture.
         this._mask.enabled = w >= 1 && h >= 1;
         this._boxSize = [w, h];
@@ -1072,6 +1238,16 @@ class Glass extends St.Widget {
         this._lensSet({attach: d ? 1 : 0, flare: d ? d.k : 0, along, drop_room: f, flip, sheen: this._sheen ?? 0});
         this._mask.setGeometry(w, h, r, bh);
         for (const b of this._backdrops()) b.setShape(w, h, r, bh);
+        if (this._shadow) {
+            // The bigger the glass, the deeper and softer its shadow (the closed pill barely
+            // lifts off the edge, the open island hangs over the desktop).
+            const t = Math.min(Math.max((h - 40) / 380, 0), 1);
+            const e = t * t * (3 - 2 * t);
+            this._shadow.shade.set({width: w, height: h, radius: r, box_h: bh, attach: d ? 1 : 0,
+                flare: d ? d.k : 0, along, drop_room: f, flip,
+                strength: 0.08 + 0.17 * e, sigma: 4 + 12 * e, drop: 1 + 6 * e});
+            this._syncShadow?.();
+        }
     }
 
     // The drop's body size while it morphs (null: follow the actor). Setting them only changes
@@ -1140,10 +1316,12 @@ class Glass extends St.Widget {
             j.x += j.v * dt;
             const flare = Math.min(1, Math.abs(speed) / 1800);
             this._mask.set_uniform_value('bulge', asFloat(j.x));
+            this._shadow?.shade.set({bulge: j.x});
             this._lensSet({bulge: j.x, sheen: (this._sheen ?? 0) * (1 + 0.9 * flare)});
             if (!speed && Math.abs(j.x) < 0.05 && Math.abs(j.v) < 0.5) {
                 j.x = j.v = 0;
                 this._mask.set_uniform_value('bulge', asFloat(0));
+                this._shadow?.shade.set({bulge: 0});
                 this._lensSet({bulge: 0, sheen: this._sheen ?? 0});
                 tl.stop();
                 this._jellyTimeline = null;
@@ -1207,7 +1385,43 @@ class Glass extends St.Widget {
         this._lightWatch = getPointerWatcher().addWatch(33, (px, py) => this._aimLight(px, py));
     }
 
+    // Apple: "on interactions, such as locking and unlocking your phone, these lights move in
+    // space, causing light to travel around the material, defining its silhouette". Once round
+    // the rim, the sheen swelling and settling, then the light goes back where it was.
+    sweepLight(delay = 0, duration = 1500) {
+        if (!this._drop || !St.Settings.get().enable_animations)
+            return;
+        this._sweepTimeline?.stop();
+        if (this._sweepDelay)
+            GLib.source_remove(this._sweepDelay);
+        this._sweepDelay = GLib.timeout_add(GLib.PRIORITY_DEFAULT, delay, () => {
+            this._sweepDelay = 0;
+            if (!this.backdrop.lens || !isLiquid() || !this.mapped)
+                return GLib.SOURCE_REMOVE;
+            const from = this._light ?? LIGHT;
+            const start = Math.atan2(from[1], from[0]);
+            const timeline = this._sweepTimeline = new Clutter.Timeline({actor: this, duration});
+            timeline.connect('new-frame', () => {
+                const p = timeline.get_progress();
+                const turn = 1 - (1 - p) ** 3;
+                const a = start + turn * 2 * Math.PI;
+                this._lensSet({light_x: Math.cos(a), light_y: Math.sin(a),
+                    sheen: (this._sheen ?? 0) + 0.9 * Math.sin(Math.PI * p)});
+            });
+            timeline.connect('stopped', () => {
+                if (this._sweepTimeline === timeline)
+                    this._sweepTimeline = null;
+                const light = this._light ?? LIGHT;
+                this._lensSet({light_x: light[0], light_y: light[1], sheen: this._sheen ?? 0});
+            });
+            timeline.start();
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
     _aimLight(px, py) {
+        if (this._sweepTimeline)
+            return;
         const lens = this.backdrop.lens;
         if (!lens || !this.mapped || !isLiquid())
             return;

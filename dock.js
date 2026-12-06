@@ -178,6 +178,8 @@ export class Dock {
         // lights the glass from under it.
         if (this.drop) {
             this.glass.followLight(true);
+            // Login and unlock: the light travels round the rim once, just after the island's.
+            this.glass.sweepLight(1150);
             this._ids.push([global.stage, global.stage.connect('captured-event', (_s, event) => {
                 if (event.type() === Clutter.EventType.BUTTON_PRESS) {
                     const source = global.stage.get_event_actor(event);
