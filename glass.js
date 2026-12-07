@@ -66,6 +66,7 @@ uniform float flare;
 uniform float along;
 uniform float drop_room;
 uniform float bulge;      // px the body's free edge swells (+) or lags (-) at its middle (jelly)
+uniform float belly;      // px the free edge's ends curl in at rest: a long pill's edge is gently curved, not flat
 uniform float flip;       // 1: the drop rises from the bottom edge (the dock) instead
 uniform float box_h;
 
@@ -94,6 +95,7 @@ float shape(vec2 p, vec2 half_size, float r) {
     // Jelly: the middle of the free edge runs ahead of or behind the rest while it moves.
     float bw = clamp(x / max(bx, 1.0), 0.0, 1.0);
     a -= bulge * (1.0 - bw * bw) * smoothstep(0.0, 1.0, y / max(h, 1.0));
+    a += belly * bw * bw * smoothstep(0.0, 1.0, y / max(h, 1.0));
     float b = y + 0.5;
     float sm = -flare * log(exp(-a / flare) + exp(-b / flare));
     return max(sm, 0.5 - y);
@@ -237,6 +239,7 @@ uniform float flare;      // the drop's smooth-union k (px)
 uniform float along;      // how far the fillet runs along the edge (1 = round)
 uniform float drop_room;  // px the actor is wider than the body on each side
 uniform float bulge;      // px the body's free edge swells (+) or lags (-) at its middle (jelly)
+uniform float belly;      // px the free edge's ends curl in at rest: a long pill's edge is gently curved, not flat
 uniform float flip;       // 1: the drop rises from the bottom edge (the dock) instead
 uniform float box_h;      // the actor's height: a morphing shape may be smaller than its actor
 uniform float glow;       // 0..1: the rim lights up in glow_r/g/b (charging, low battery, shutter)
@@ -277,6 +280,7 @@ float shape(vec2 p, vec2 half_size, float r) {
     // Jelly: the middle of the free edge runs ahead of or behind the rest while it moves.
     float bw = clamp(x / max(bx, 1.0), 0.0, 1.0);
     a -= bulge * (1.0 - bw * bw) * smoothstep(0.0, 1.0, y / max(h, 1.0));
+    a += belly * bw * bw * smoothstep(0.0, 1.0, y / max(h, 1.0));
     float b = y + 0.5;
     float sm = -flare * log(exp(-a / flare) + exp(-b / flare));
     return max(sm, 0.5 - y);
@@ -442,6 +446,7 @@ uniform float flare;
 uniform float along;
 uniform float drop_room;
 uniform float bulge;
+uniform float belly;
 uniform float flip;
 uniform float box_h;
 uniform float tex_w;
@@ -1239,6 +1244,12 @@ class Glass extends St.Widget {
         const flip = d?.bottom ? 1 : 0;
         this._mask.set_uniform_value('flip', asFloat(flip));
         this._lensSet({attach: d ? 1 : 0, flare: d ? d.k : 0, along, drop_room: f, flip, sheen: this._sheen ?? 0});
+        // A drop's free edge curves gently at rest (-liquid-belly, px): its ends curl in a little,
+        // the middle stays where it is (so nothing grows out of the box). Full on the pill, none
+        // on the open island; in between while it morphs.
+        const belly = d ? (this._bellyCss ?? 0) * Math.min(Math.max((150 - h) / 70, 0), 1) : 0;
+        this._mask.set_uniform_value('belly', asFloat(belly));
+        this._lensSet({belly});
         this._mask.setGeometry(w, h, r, bh);
         for (const b of this._backdrops()) b.setShape(w, h, r, bh);
         if (this._shadow) {
@@ -1246,6 +1257,7 @@ class Glass extends St.Widget {
             // lifts off the edge, the open island hangs over the desktop).
             const t = Math.min(Math.max((h - 40) / 380, 0), 1);
             const e = t * t * (3 - 2 * t);
+            this._shadow.shade.set({belly});
             this._shadow.shade.set({width: w, height: h, radius: r, box_h: bh, attach: d ? 1 : 0,
                 flare: d ? d.k : 0, along, drop_room: f, flip,
                 strength: 0.08 + 0.17 * e, sigma: 4 + 12 * e, drop: 1 + 6 * e});
@@ -1484,6 +1496,8 @@ class Glass extends St.Widget {
         for (const b of this._backdrops()) b.setTone(hasDim ? dim : null, hasFrost ? frost : null);
         const [hasSheen, sheen] = node.lookup_double('-liquid-sheen', false);
         this._sheen = hasSheen ? sheen : 0;
+        const [hasBelly, belly] = node.lookup_double('-liquid-belly', false);
+        this._bellyCss = hasBelly ? belly : 0;
         const [hasRim, rimK] = node.lookup_double('-liquid-rim', false);
         this._rimK = hasRim ? rimK : 1;
         this._lensSet({sheen: this._sheen, rim: 0.7});
