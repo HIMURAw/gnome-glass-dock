@@ -1142,6 +1142,9 @@ class Glass extends St.Widget {
 
     // Both lenses get the same numbers (the rim layer draws the same shape and light).
     _lensSet(values) {
+        // -liquid-rim scales the specular rim light (the theme's knob; 1 = the lens's own).
+        if ('rim' in values)
+            values = {...values, rim: values.rim * (this._rimK ?? 1)};
         this.backdrop.lens?.set(values);
         this._rim?.lens?.set(values);
     }
@@ -1481,7 +1484,9 @@ class Glass extends St.Widget {
         for (const b of this._backdrops()) b.setTone(hasDim ? dim : null, hasFrost ? frost : null);
         const [hasSheen, sheen] = node.lookup_double('-liquid-sheen', false);
         this._sheen = hasSheen ? sheen : 0;
-        this._lensSet({sheen: this._sheen});
+        const [hasRim, rimK] = node.lookup_double('-liquid-rim', false);
+        this._rimK = hasRim ? rimK : 1;
+        this._lensSet({sheen: this._sheen, rim: 0.7});
         if (round === this._round && theme === this._theme && radius === this._cssRadius)
             return;
         if (round !== this._round || theme !== this._theme)

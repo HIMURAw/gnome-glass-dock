@@ -15,7 +15,9 @@
   -glass-radius: 30px;
   -liquid-dim: 0.16;
   -liquid-frost: 0.12;
-  -liquid-sheen: 1;
+  /* Soft rim, same as the island's (Umut, 2026-12-07). */
+  -liquid-sheen: 0.35;
+  -liquid-rim: 0.5;
 }
 
 .gdock-dot {
