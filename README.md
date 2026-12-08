@@ -149,7 +149,13 @@ Blur my Shell can stay installed, but turn off its blur for the dash: Glass Dock
 
 ## Colour themes
 
-On its own the dock is violet and needs nothing else. If you also use the **Mor** theme from [himura-desktop](https://github.com/HIMURAw/himura-desktop), its `tema-rengi` command recolours the dock live: Glass Dock watches `~/.config/tema/current.json` and swaps its stylesheet when the file changes, with no restart. The theme names it understands are `turkuaz`, `yesil`, `mavi`, `mor`, `cam` and `gri`; `cam` also gives the dock rounded corners. If the file is missing or unreadable, the dock stays violet.
+On its own the dock is violet and needs nothing else. It also follows the colour theme in `~/.config/tema/current.json` and swaps its stylesheet live when the file changes, with no restart. The themes are `turkuaz` (turquoise), `yesil` (green), `mavi` (blue), `mor` (violet), `gri` (grey), `cam` (glass: soft blue, rounded corners), `fume` (smoked glass with an amber accent) and `ios` (liquid glass, iOS blue); the round ones also give the dock rounded corners. If the file is missing or unreadable, the dock stays violet.
+
+With [himura-desktop](https://github.com/HIMURAw/himura-desktop), `glass-theme blue` switches every part of the set at once. Without it, write the file yourself:
+
+```bash
+mkdir -p ~/.config/tema && echo '{"name": "mavi"}' > ~/.config/tema/current.json
+```
 
 ## Troubleshooting
 

@@ -1,10 +1,10 @@
-// Colour themes (tema-rengi): the stylesheet is written in violet; this swaps in a copy recoloured to
+// Colour themes (glass-theme in himura-desktop): the stylesheet is written in violet; this swaps in a copy recoloured to
 // the chosen theme, and swaps again when ~/.config/tema/current.json changes, live.
 // A theme can also change shape: `round` themes (cam) get rounded corners instead of the 45 degree
 // cut (glass.js reads currentPalette().round), and themes/<name>.css in the extension, if there is
 // one, is appended to the recoloured copy as it is, for overrides colour alone cannot make.
 // Same file in Dynamic Island, Glass Dock, Glass Widgets and Glass Windows; the Python twin is
-// ~/.local/src/mor-theme/tema.py. Keep them identical.
+// glass-files/glassfiles/tint.py. Keep them identical.
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import St from 'gi://St';

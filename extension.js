@@ -54,7 +54,7 @@ function pollPointer(interval, callback) {
 export default class GlassDockExtension extends Extension {
     enable() {
         this._settings = this.getSettings();
-        // The colour theme (tema-rengi), live: the stylesheet is violet, a recoloured copy is loaded.
+        // The colour theme (glass-theme), live: the stylesheet is violet, a recoloured copy is loaded.
         this._theme = new ThemedStylesheet(this);
         // Any change rebuilds the dock: disable() undoes everything, so building
         // again with the new settings is the simplest safe way.
