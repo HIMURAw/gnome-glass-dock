@@ -77,8 +77,8 @@ class RowLayout extends Clutter.LayoutManager {
 // and the name label wherever the dock last put it.
 
 // ios theme: the dock is the Dynamic Island's drop turned over, rising from the bottom edge of
-// the screen (Umut, 2026-12-02: "adanın UI ının aynısını dock içinde"): the island's approved
-// fillet (kıvrım 25 x 0.6, uzunluk 3.1, 1.15x), corner 26 x 1.15, wings stretching to 4.2 under the
+// the screen, the same shape as the island: the island's
+// fillet (curve 25 x 0.6, length 3.1, 1.15x), corner 26 x 1.15, wings stretching to 4.2 under the
 // pointer.
 const IOS_DROP = {k: 25 * 0.6 * 1.15, along: 3.1, alongMax: 4.2, bottom: true};
 const IOS_RADIUS = Math.round(26 * 1.15);

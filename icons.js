@@ -192,8 +192,7 @@ export class AppIcon extends DockIcon {
         this._badge.visible = entry.count > 0;
         if (this._badge.visible) {
             this._badge.text = entry.count > 99 ? '99+' : String(entry.count);
-            const [, w] = this._badge.get_preferred_width(-1);
-            this._badge.set_position(Math.round(this.tex - w + this.tex * 0.04), -Math.round(this.tex * 0.04));
+            this._placeBadge();
         }
         this._progress.visible = entry.progress !== null && entry.progress !== undefined;
         if (this._progress.visible)
@@ -205,9 +204,20 @@ export class AppIcon extends DockIcon {
     }
 
     _placeExtras(width) {
+        // Measuring asks for the style, which only exists once the icon is on the stage.
+        if (!this._dots.get_stage())
+            return;
         const [, dotsWidth] = this._dots.get_preferred_width(-1);
         this._dots.set_position(Math.round((width - dotsWidth) / 2), this.base + this.dock.dotOffset);
         this._dots.opacity = Math.round(255 * this.presence);
+        this._placeBadge();
+    }
+
+    _placeBadge() {
+        if (!this._badge.visible || !this._badge.get_stage())
+            return;
+        const [, w] = this._badge.get_preferred_width(-1);
+        this._badge.set_position(Math.round(this.tex - w + this.tex * 0.04), -Math.round(this.tex * 0.04));
     }
 
     _onStateChanged() {

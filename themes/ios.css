@@ -15,7 +15,7 @@
   -glass-radius: 30px;
   -liquid-dim: 0.16;
   -liquid-frost: 0.12;
-  /* Soft rim, same as the island's (Umut, 2026-12-07). */
+  /* Soft rim, same as the island's. */
   -liquid-sheen: 0.15;
   -liquid-rim: 0.22;
 }

@@ -28,7 +28,7 @@ const DESKTOP_ICONS_ID = '130cbc66-235c-4bd6-8571-98d2d8bba5e2';
 
 // The pointer, read every `interval` ms; calls back when it moved. GNOME's PointerWatcher stops
 // polling while the session counts as idle and over a fullscreen video the edge reveal never came
-// (Umut, 2026-12-05: "tam ekrandayken mouse adanın ve dock'un üstüne gittiğimde görünür olmuyor"),
+// (in fullscreen, moving the pointer to the edge did not bring the island or the dock back),
 // so the auto-hide keeps its own clock. Only while auto-hide is on.
 function pollPointer(interval, callback) {
     let lastX = NaN;
@@ -259,8 +259,7 @@ export default class GlassDockExtension extends Extension {
         // visibleTarget, not visible: a rebuild (monitors-changed) can land while the
         // overview is still animating out, after 'hiding' has fired. visible is true
         // then, so the dock took itself for in the overview and stayed hidden for good,
-        // the bottom edge never bringing it back (Umut, 2026-10-27: "mouse'u oraya
-        // götürünce görünmüyor").
+        // the bottom edge never bringing it back.
         this._inOverview = false;
         if (Main.overview.visibleTarget)
             this._setOverview(true);
