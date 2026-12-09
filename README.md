@@ -2,7 +2,7 @@
 
 A frosted-glass dock for GNOME Shell with macOS-style magnification, bouncing launches, badges and smart auto-hide.
 
-<p align="center"><img src="screenshots/dock.png" alt="The dock: Show Apps, pinned apps, open apps after a separator, and the trash" width="900"></p>
+<p align="center"><img src="screenshots/dock.png" alt="The dock in the iOS theme: Show Apps, pinned apps, an open app after a separator, and the trash" width="900"></p>
 
 Part of [himura-desktop](https://github.com/HIMURAw/himura-desktop), a set of GNOME extensions that share one look. Glass Dock also works fine on its own.
 
@@ -17,13 +17,13 @@ Part of [himura-desktop](https://github.com/HIMURAw/himura-desktop), a set of GN
 
 ## Features
 
-<p align="center"><img src="screenshots/magnification.png" alt="Icons growing under the pointer" width="900"></p>
+<p align="center"><img src="screenshots/magnification.png" alt="Icons growing under the pointer, in the default violet theme" width="900"></p>
 
 **Layout.** The dock sits at the bottom of the screen. From left to right: the Show Apps button, your pinned apps, a thin separator, other apps that are open, another separator, and the trash. Apps that start or quit grow in and shrink away smoothly.
 
 **Pinned apps are GNOME's favourites.** Pinning in the dock and pinning in GNOME's own dash or app grid change the same list.
 
-**Magnification.** Icons grow under the pointer like a wave and the dock widens with them. Only the icon texture is scaled, so icons stay sharp. Set the strength in the settings, or turn it off.
+**Magnification.** Icons grow under the pointer like a wave and the dock widens with them. Only the icon texture is scaled, so icons stay sharp. Set the strength in the settings, or turn it off. The `ios` theme keeps icons still, like the iOS dock.
 
 **Running indicators.** A dot under an icon means the app has windows open; the dot of the active app is wider.
 
